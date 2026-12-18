@@ -1,0 +1,184 @@
+#!/bin/sh
+set -u
+
+CONFIG=/root/.config/mihomo/config.yaml
+API="http://127.0.0.1:${GW_CTL_PORT:-9091}"
+AUTH="Authorization: Bearer ${GW_SECRET:-}"
+PROXY="http://127.0.0.1:${GW_MIXED_PORT:-7890}"
+UI_PORT="${GW_UI_PORT:-19090}"
+
+die() { printf 'netgw: %s\n' "$*" >&2; exit 1; }
+
+api() {
+  curl -fsS -H "$AUTH" "$@"
+}
+
+qenc() {
+  python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
+}
+
+default_group() {
+  hint=$(cat /root/.config/mihomo/selector_group 2>/dev/null | head -n 1 || true)
+  api "$API/proxies" | jq -r --arg hint "$hint" '
+    .proxies as $p
+    | if ($hint != "" and ($p[$hint] != null)) then $hint
+      elif ($p["节点选择"] != null) then "节点选择"
+      elif ($p["PROXY"] != null) then "PROXY"
+      else ($p | to_entries[] | select(.key != "GLOBAL" and .value.type == "Selector") | .key)
+      end
+  ' | head -n 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: netgw <command> [args]
+
+  status                 show version, mode, groups and current selections
+  groups                 list proxy groups with current selection
+  nodes [group]          list nodes in a group (default: 节点选择)
+  node <name|index> [group]
+                         switch node in a selector group
+  mode [rule|global|direct]
+                         show or switch routing mode
+  url                    print web console / API URLs and secret
+  test [url]             request url through the gateway proxy
+  delay [group]          test delay of current group selection
+  update                 re-fetch subscription, validate and reload config
+  reload                 reload current config.yaml without re-fetching
+  raw <METHOD> <path> [json]
+                         call the mihomo REST API directly
+  help                   show this help
+EOF
+}
+
+cmd_status() {
+  ver=$(api "$API/version" | jq -r '.version')
+  mode=$(api "$API/configs" | jq -r '.mode')
+  port=$(api "$API/configs" | jq -r '."mixed-port"')
+  echo "mihomo:  $ver"
+  echo "mode:    $mode"
+  echo "proxy:   $port (container) -> published host 127.0.0.1:17890"
+  echo "groups:"
+  api "$API/proxies" | jq -r '.proxies | to_entries[] | select(.value.type == "Selector") | "  \(.key): \(.value.now)"'
+}
+
+cmd_groups() {
+  api "$API/proxies" | jq -r '.proxies | to_entries[] | select(.value.type == "Selector") | "\(.key): \(.value.now)"'
+}
+
+cmd_nodes() {
+  grp="${1:-}"
+  [ -n "$grp" ] || grp=$(default_group)
+  [ -n "$grp" ] || die "no selector group found"
+  data=$(api "$API/proxies/$(qenc "$grp")")
+  echo "$data" | jq -r --arg g "$grp" '
+    .now as $now
+    | "group: \($g)  now: \($now // "-")",
+      (.all[]? | (if . == $now then "* " else "  " end) + .)
+  '
+}
+
+cmd_node() {
+  [ $# -ge 1 ] || die "usage: netgw node <name|index> [group]"
+  want="$1"; grp="${2:-}"
+  [ -n "$grp" ] || grp=$(default_group)
+  [ -n "$grp" ] || die "no selector group found"
+  data=$(api "$API/proxies/$(qenc "$grp")")
+  all=$(printf '%s\n' "$data" | jq -r '.all[]?')
+  if printf '%s' "$want" | grep -Eq '^[0-9]+$'; then
+    name=$(printf '%s\n' "$all" | sed -n "${want}p")
+  else
+    name="$want"
+  fi
+  [ -n "$name" ] || die "unknown node/index: $want"
+  if [ "$(printf '%s' "$name" | tr 'a-z' 'A-Z')" = "DIRECT" ]; then
+    die "selecting DIRECT is disabled"
+  fi
+  if ! printf '%s\n' "$all" | grep -Fxq -- "$name"; then
+    die "node not in group $grp: $name"
+  fi
+  api -X PUT -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg n "$name" '{name:$n}')" \
+    "$API/proxies/$(qenc "$grp")" >/dev/null || die "switch failed"
+  echo "group $grp -> $name"
+}
+
+cmd_mode() {
+  if [ $# -eq 0 ]; then
+    api "$API/configs" | jq -r '.mode'
+    return
+  fi
+  case "$1" in
+    rule|global) ;;
+    direct) die "mode direct is disabled" ;;
+    *) die "mode must be rule|global" ;;
+  esac
+  api -X PATCH -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg m "$1" '{mode:$m}')" \
+    "$API/configs" >/dev/null || die "mode change failed"
+  echo "mode -> $1"
+}
+
+cmd_url() {
+  echo "UI:     http://127.0.0.1:${UI_PORT}/ui/"
+  echo "API:    http://127.0.0.1:${UI_PORT}/"
+  echo "Secret: ${GW_SECRET:-}"
+}
+
+cmd_test() {
+  url="${1:-https://www.gstatic.com/generate_204}"
+  curl -sS --max-time 25 -x "$PROXY" -o /dev/null \
+    -w 'via gateway: http=%{http_code} remote_ip=%{remote_ip} time=%{time_total}s\n' "$url" \
+    || die "request failed: $url"
+}
+
+cmd_delay() {
+  grp="${1:-}"
+  [ -n "$grp" ] || grp=$(default_group)
+  [ -n "$grp" ] || die "no selector group found"
+  url='https://www.gstatic.com/generate_204'
+  api "$API/proxies/$(qenc "$grp")/delay?url=$(qenc "$url")&timeout=5000" | jq .
+}
+
+cmd_update() {
+  python3 /usr/local/bin/netgw_init.py || exit 1
+  /mihomo -t -f "$CONFIG" >/dev/null || die "config validation failed"
+  cmd_reload
+}
+
+cmd_reload() {
+  api -X PUT -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg p "$CONFIG" '{path:$p}')" \
+    "$API/configs?force=true" >/dev/null || die "reload failed"
+  python3 /usr/local/bin/netgw_defaults.py >/dev/null || true
+  echo "config reloaded"
+}
+
+cmd_raw() {
+  [ $# -ge 2 ] || die "usage: netgw raw <METHOD> <path> [json]"
+  method="$1"; path="$2"; data="${3:-}"
+  if [ -n "$data" ]; then
+    api -X "$method" -H 'Content-Type: application/json' -d "$data" "$API$path"
+  else
+    api -X "$method" "$API$path"
+  fi
+  echo
+}
+
+[ $# -ge 1 ] || { usage; exit 1; }
+cmd="$1"; shift
+case "$cmd" in
+  status) cmd_status ;;
+  groups) cmd_groups ;;
+  nodes) cmd_nodes "$@" ;;
+  node|use) cmd_node "$@" ;;
+  mode) cmd_mode "$@" ;;
+  url|ui) cmd_url ;;
+  test) cmd_test "$@" ;;
+  delay) cmd_delay "$@" ;;
+  update) cmd_update ;;
+  reload) cmd_reload ;;
+  raw) cmd_raw "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage; exit 1 ;;
+esac

@@ -1,0 +1,219 @@
+# sbx-netgw
+
+面向 Docker Sandboxes（sbx）的本地 mihomo 网络网关容器，内置 MetaCubeXD 网页控制台与直连拦截保护。
+
+## 项目定位
+
+- 把订阅配置跑在独立容器里，不依赖宿主机安装 mihomo / Python / 面板；
+- 对外只暴露一个前向代理端口（mixed HTTP/SOCKS5）和一个网页控制台端口；
+- 强制所有代理流量走指定的 selector 组，禁止在任何组（含 `GLOBAL`）选择 `DIRECT`，禁止切换运行模式到 `direct`；
+- 控制台自动登录并只绑定本容器，不提供订阅/配置文件管理（配置由容器启动时根据环境变量生成）；
+- 适合作为 sbx、其他沙箱或本地工具的统一代理上游。
+
+## 特性
+
+- 固定版本镜像构建：mihomo `v1.19.35` + MetaCubeXD `v1.280.2` + nginx + curl/jq/python3；
+- 仅使用前向代理（`mixed-port: 7890`），**不启用 TUN**，不需要 `/dev/net/tun` 或 `NET_ADMIN`；
+- 订阅里的 `rules` 会被强制替换为仅一条 `MATCH,<selector>`，原来的 `DIRECT` / `REJECT` 规则全部失效；
+- selector 组自动识别，兼容不同订阅的组名（`节点选择` / `PROXY` / `Proxy` / `代理` / 第一个 `select` 组 / 自动创建）；
+- 运行模式默认 `global`，可切换 `rule`，`direct` 不可选；
+- nginx + guard 双层边界：任何组（含 `GLOBAL`）选择 `DIRECT` 返回 403，设置 `mode: direct` 返回 403，其余节点/组/模式切换正常放行；
+- 网页控制台自动登录（`localStorage` 仅写入本容器 endpoint），刷新不会被其他后端覆盖；
+- 容器宿主端口只绑定 `127.0.0.1`，不加入其他 compose 网络；
+- 兼容 Docker Desktop（含 Windows）、Colima、OrbStack、Linux Docker Engine（需 Compose v2）；
+- 提供 POSIX `gw` 与 Windows PowerShell `gw.ps1` 两个宿主包装脚本，容器内逻辑一致。
+
+## 架构
+
+```mermaid
+flowchart LR
+  C["代理客户端 / sbx"] -->|"127.0.0.1:17890"| P["容器 dev-netgw:7890<br/>mihomo mixed-port"]
+  P --> S["selector 组<br/>节点选择 / 自动识别"]
+  S --> N["订阅代理节点"]
+  N --> I["Internet"]
+
+  B["浏览器 / API"] -->|"127.0.0.1:19090"| E["容器 nginx :9090"]
+  E -->|"/proxies*, /configs"| G["guard 127.0.0.1:9092"]
+  G -->|"放行非 DIRECT、rule/global"| M["mihomo controller 127.0.0.1:9091"]
+  E -->|"/ui*、WebSocket"| M
+  G -.->|"DIRECT / direct 模式 → 403"| X["拒绝"]
+```
+
+### 直连拦截机制
+
+| 层 | 行为 |
+|---|---|
+| `init.py` | 生成配置时丢弃订阅规则，只写 `MATCH,<selector>`；`mode` 只接受 `rule` / `global` |
+| `guard.py` | 拦截 `PUT/PATCH /proxies/*` 中 `name: DIRECT`，拦截 `PATCH/PUT /configs` 中 `mode: direct`，返回 403 |
+| `nginx` | `/proxies*`、`/configs` 全部转发给 guard；`/ui*` 与 WebSocket 直连内部 controller |
+| `netgw` CLI | 拒绝 `./gw mode direct` 和 `./gw node DIRECT`（任意组，包括 `GLOBAL`） |
+| `defaults.py` | 启动/重载后把 `GLOBAL` 默认设为 selector 组 |
+
+`./gw raw` 直接访问容器内 `127.0.0.1:9091`，是调试用逃逸口，正常使用不要依赖。
+
+## 快速开始
+
+要求：Docker + Docker Compose v2；首次构建需要访问 Docker Hub、Alpine 软件源和 GitHub Releases。
+
+```bash
+cp .env.example .env
+# 编辑 .env，填写 SUB_URL 与 GW_SECRET（可用 openssl rand -hex 16 生成）
+
+./gw up
+./gw status
+```
+
+启动后访问网页控制台：
+
+- 地址：<http://127.0.0.1:19090/ui/>
+- 自动登录到当前容器，无需手填 Secret；
+- 如需查看 Secret：`./gw url` 或查看本地 `.env`（不要提交到 git）。
+
+如果 Docker context 不是当前默认：
+
+```bash
+DOCKER_CONTEXT=colima ./gw up
+DOCKER_CONTEXT=default ./gw up
+```
+
+## Windows 使用
+
+要求：Windows 上的 Docker Desktop（Linux 容器模式 / WSL2 后端）+ Compose v2。
+
+- PowerShell（推荐）：先准备 `.env`（UTF-8 无 BOM）
+
+  ```powershell
+  Copy-Item .env.example .env
+  # 编辑 .env，填写 SUB_URL 与 GW_SECRET
+  .\gw.ps1 up
+  .\gw.ps1 status
+  ```
+
+  如果 PowerShell 执行策略阻止脚本：
+
+  ```powershell
+  powershell -ExecutionPolicy Bypass -File .\gw.ps1 up
+  ```
+
+- CMD：使用 `gw.cmd`（内部调用 PowerShell 并绕过执行策略），命令参数与 `gw` 一致：
+
+  ```bat
+  gw.cmd up
+  gw.cmd status
+  ```
+
+  也可以直接调用 Docker：
+
+  ```bat
+  docker compose --env-file .env -f compose.yml up -d --build
+  docker exec -i dev-netgw netgw status
+  ```
+
+- Git Bash 可直接执行 POSIX 版的 `./gw up`（路径会以 MSYS 形式传给 Docker CLI）；
+- WSL2 可直接执行 POSIX 版的 `./gw up`（需 Docker 集成到该 WSL 发行版）。
+
+说明：
+- 文中的“命令在容器内由 `/usr/local/bin/netgw` 执行”指镜像里的 Linux 路径：`gw`/`gw.ps1`/`gw.cmd` 只负责调本机 `docker`（`docker compose` 构建/启停、`docker exec` 进入容器），真正的 `status/nodes/mode/update/...` 逻辑和依赖（curl/jq/python3）都在容器内，Windows 宿主不需要安装这些工具；
+- Docker Desktop 的 `127.0.0.1` 是 Windows 宿主回环，浏览器打开 `http://127.0.0.1:19090/ui/` 即可；
+- 镜像基于多架构 tag（arm64/amd64），Windows x64 会自动拉取 linux/amd64；
+- 若 Docker 主机是远程 Linux，端口访问需要 SSH 转发，与宿主操作系统无关。
+
+## CLI
+
+```bash
+./gw up                      # 构建镜像并启动容器
+./gw down                    # 停止并删除容器
+./gw restart                 # 重启容器
+./gw build                   # 仅构建镜像
+./gw logs                    # 跟踪容器日志
+./gw status                  # 查看 mihomo 版本、模式、分组当前选择
+./gw groups                  # 列出代理组当前选择
+./gw nodes [group]           # 列出指定组节点（默认 selector 组）
+./gw node <名字|序号> [group] # 切换节点/组（禁止选择 DIRECT）
+./gw mode [rule|global]      # 查看或切换运行模式（禁止 direct）
+./gw url                     # 输出 UI/API 地址和 Secret
+./gw test [url]              # 通过容器代理测试请求
+./gw delay [group]           # 测试当前节点延迟
+./gw update                  # 重新拉取订阅、校验配置并 reload
+./gw reload                  # 仅 reload 当前配置
+./gw raw <METHOD> <path> [json]  # 直接调用内部 mihomo REST API
+```
+
+`./gw`（Windows 为 `.\gw.ps1`）只是宿主侧包装脚本：它调用本机 `docker` 执行 `docker compose` 或 `docker exec -i dev-netgw netgw ...`；管理逻辑实际运行在容器的 `/usr/local/bin/netgw` 中，依赖已随镜像构建，宿主只需 Docker + Compose v2。
+
+## 环境变量
+
+在 `.env` 中配置（参考 `.env.example`）：
+
+| 变量 | 默认值 | 说明 |
+|---|---|---|
+| `SUB_URL` | 必填 | Clash/mihomo 订阅 YAML 地址 |
+| `GW_SECRET` | 必填 | REST API / 网页面板 Secret |
+| `GW_MODE` | `global` | 运行模式：`global` 或 `rule`，`direct` 会被忽略并回退 |
+| `GW_GLOBAL_GROUP` | 自动 | 优先使用的 selector 组名；订阅里不存在时忽略 |
+| `GW_DEFAULT_NODE` | 空 | 启动时在 selector 组中默认选中的节点名 |
+| `GW_MIXED_PORT` | `7890` | 容器内 mixed 代理端口 |
+| `GW_CTL_PORT` | `9091` | 容器内 mihomo controller 端口（仅监听 127.0.0.1） |
+| `GW_EDGE_PORT` | `9090` | 容器内 nginx 对外端口（映射宿主 19090） |
+| `GW_GUARD_PORT` | `9092` | 容器内 guard 端口（仅监听 127.0.0.1） |
+| `GW_UI_PORT` | `19090` | 宿主侧 UI/API 端口，用于生成自动登录 endpoint |
+
+## 配置生成规则
+
+`netgw-build/init.py` 在每次容器启动及 `./gw update` 时执行：
+
+1. 下载 `SUB_URL` 的 YAML 订阅；
+2. 强制写入/覆盖：
+   - `mixed-port: 7890`、`allow-lan: true`、`bind-address: "*"`
+   - `external-controller: 127.0.0.1:9091`
+   - `external-ui: /root/.config/mihomo/ui`
+   - `tun.enable: false`
+   - `mode`: 仅允许 `rule` / `global`（来自 `GW_MODE`；订阅自带的 `direct` 会被改为 `rule`）
+   - `rules`: 仅一条 `MATCH,<selector>`
+3. 自动识别 selector 组并写入 `/root/.config/mihomo/selector_group`：
+   - 若 `GW_GLOBAL_GROUP` 存在且订阅中存在该组，优先使用；
+   - 否则依次尝试 `节点选择` → `PROXY` → `Proxy` → `代理`；
+   - 再否则取第一个 `type: select` 组 → 第一个组；
+   - 如果订阅只有 `proxies` 没有 `proxy-groups`，自动创建名为 `节点选择` 的 select 组；
+4. 生成 nginx 配置（`/etc/nginx/http.d/default.conf`）和 MetaCubeXD 的 `ui/config.js`；
+5. `defaults.py` 在 API 就绪后把 `GLOBAL` 默认设到 selector 组（只设置一次，不再后台轮询覆盖）。
+
+## 目录结构
+
+```text
+.
+├── compose.yml           # dev-netgw 服务定义（环境变量替换，禁止内置凭据）
+├── .env.example          # 环境变量示例
+├── .gitignore            # 忽略 .env / credentials.md 等敏感文件
+├── gw                    # Linux/macOS POSIX CLI 包装（Compose / docker exec）
+├── gw.ps1                # Windows PowerShell 等价包装脚本
+├── gw.cmd                # Windows CMD 包装（调用 gw.ps1，绕过执行策略）
+├── README.md
+├── AGENTS.md             # AI/协作者项目规则
+├── CLAUDE.md             # Claude Code 速查入口
+└── netgw-build/
+    ├── Dockerfile        # mihomo + nginx + python/curl/jq + MetaCubeXD
+    ├── init.py           # 拉订阅 → 生成 config.yaml、nginx 配置、UI 自动登录配置
+    ├── defaults.py       # API 就绪后设置 GLOBAL 默认选择
+    ├── guard.py          # 127.0.0.1:9092 API guard，拦截 DIRECT/direct 模式
+    ├── entrypoint.sh     # 启动 mihomo、nginx、guard、defaults，转发信号
+    └── netgw             # 容器内 CLI
+```
+
+## 安全说明
+
+- `.env`、`credentials.md` 已被 `.gitignore` 忽略，**不要提交订阅地址、节点凭据或 `GW_SECRET`**；
+- 网页 `config.js` 每次加载都会把本容器 endpoint 写入浏览器 `localStorage.endpointList`，手动添加的其他后端刷新后会被覆盖；
+- 代理端口（17890）和 UI/API 端口（19090）只绑定宿主 `127.0.0.1`；容器不接入其他 compose 网络；
+- `DIRECT` 拦截发生在 API guard 层，不依赖前端隐藏；但 `./gw raw` 和容器内 root 访问内部端口 `9091` 属于受信任运维通道；
+- 容器内未启用 TUN；如果只是容器内少数命令需要代理，可设置 `HTTP_PROXY=http://127.0.0.1:7890` 或使用 `curl -x`。
+
+## 限制与排障
+
+- **首次构建需要联网**：拉取 Docker Hub 基础镜像、Alpine 包和 GitHub 上固定版本的 MetaCubeXD；
+- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（放行或改走非 TUN 出口）；
+- **远程 Docker 主机**：`127.0.0.1:19090` 是 Docker 主机的回环地址，需要 SSH 端口转发才能从本机浏览器访问；
+- **端口冲突**：宿主 17890 / 19090 被占用时修改 `compose.yml` 的端口映射与 `GW_UI_PORT`（同时 `init.py` 自动登录会用新 `GW_UI_PORT`）；
+- **Windows**：PowerShell 用 `.\gw.ps1`，CMD 用 `gw.cmd`，或直接调用 `docker compose` / `docker exec`；`.env` 建议 UTF-8 无 BOM；需要 Docker Desktop 的 Linux 容器模式；
+- **网页模式切换**：`rule` ↔ `global` 可通过网页或 `./gw mode` 切换；`direct` 在 guard 与 CLI 层均被拒绝；
+- **订阅规则**：如需自定义分流，需要修改 `init.py` 的规则生成逻辑，当前默认只保留 `MATCH,<selector>`。

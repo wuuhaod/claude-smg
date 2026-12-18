@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+ENV_FILE="$DIR/.env"
+
+if [ ! -f "$ENV_FILE" ]; then
+  echo "gw: missing $ENV_FILE; run: cp .env.example .env and fill SUB_URL / GW_SECRET" >&2
+  exit 1
+fi
+
+dk() {
+  if [ -n "${DOCKER_CONTEXT:-}" ]; then
+    docker -c "$DOCKER_CONTEXT" "$@"
+  else
+    docker "$@"
+  fi
+}
+
+case "${1:-}" in
+  up) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" up -d --build "$@" ;;
+  down) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" down "$@" ;;
+  restart) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" restart "$@" ;;
+  build) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" build "$@" ;;
+  logs) shift; dk logs -f --tail=100 dev-netgw "$@" ;;
+  *) dk exec -i dev-netgw netgw "$@" ;;
+esac

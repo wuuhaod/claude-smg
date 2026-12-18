@@ -1,0 +1,8 @@
+.env
+credentials.md
+.DS_Store
+Thumbs.db
+desktop.ini
+*.local
+__pycache__/
+*.pyc

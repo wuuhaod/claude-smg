@@ -1,0 +1,21 @@
+services:
+  netgw:
+    build:
+      context: ./netgw-build
+    image: dev-netgw:local
+    container_name: dev-netgw
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:17890:7890"
+      - "127.0.0.1:19090:9090"
+    environment:
+      SUB_URL: ${SUB_URL:?set SUB_URL in .env}
+      GW_SECRET: ${GW_SECRET:?set GW_SECRET in .env}
+      GW_MIXED_PORT: "7890"
+      GW_CTL_PORT: "9091"
+      GW_EDGE_PORT: "9090"
+      GW_GUARD_PORT: "9092"
+      GW_UI_PORT: "19090"
+      GW_MODE: "${GW_MODE:-global}"
+      GW_GLOBAL_GROUP: "${GW_GLOBAL_GROUP:-}"
+      GW_DEFAULT_NODE: "${GW_DEFAULT_NODE:-}"
