@@ -1,15 +1,18 @@
 /**
- * Host proxy client override script (FlClash / Clash Verge Rev / Clash Party).
+ * Host proxy client JS override script for mihomo clients supporting main(config).
  *
  * Purpose: when the host client runs TUN mode, make connections whose
  * destination is one of the subscription's proxy node servers go DIRECT.
  * This prevents the host TUN from nesting the container gateway's
  * VLESS/REALITY connection inside another proxy hop.
  *
- * Usage:
- *   FlClash:        工具 -> 进阶配置 -> 脚本 -> 新建脚本，粘贴本文件；然后在配置卡片的扩展中启用。
- *   Clash Verge Rev: 订阅页 -> 全局扩展脚本（或单订阅右键 -> 扩展脚本）粘贴本文件。
- *   Clash Party:     覆写页 -> 新建/导入 JS 覆写，全局或按订阅启用。
+ * Compatibility: clients and menu paths differ; support is not universal.
+ *   FlClash:        工具 -> 进阶配置 -> 脚本 -> 新建脚本，粘贴本文件；再在配置卡片的扩展中启用。
+ *   Clash Verge Rev: 订阅页 -> 全局扩展脚本（或单订阅右键 -> 扩展脚本）粘贴并启用。
+ *   Clash Party:     左侧覆写页 -> 新建/导入 JavaScript 覆写；在订阅编辑信息的覆写中选中。
+ *   Clash Nyanpasu: Profiles / Transforms -> JavaScript transform，粘贴并绑定到目标订阅（2.0+）。
+ *   其他客户端请先确认是否支持 JavaScript/JS 覆写入口；仅支持 YAML 覆写的客户端不能直接使用本文件。
+ *   See README.md「宿主 TUN 共存（可选覆写脚本）」for per-client instructions.
  *
  * The script runs every time the client generates a runtime config, so
  * subscription updates and node changes are picked up automatically.

@@ -212,13 +212,20 @@ DOCKER_CONTEXT=default ./gw up
 
 ## 宿主 TUN 共存（可选覆写脚本）
 
-宿主代理客户端开启 TUN 时，可能需要让“容器网关到代理节点”的连接在宿主侧直连，否则会被宿主 TUN 二次代理并可能出现 TLS/REALITY 握手失败。可使用 `host/mihomo-override.js`（适用于 FlClash / Clash Verge Rev / Clash Party 等 mihomo 内核客户端的 JS 覆写脚本语法）：
+宿主代理客户端开启 TUN 时，可能需要让“容器网关到代理节点”的连接在宿主侧直连，否则会被宿主 TUN 二次代理并可能出现 TLS/REALITY 握手失败。**不要直接修改订阅 YAML**；请把 `host/mihomo-override.js` 配置为客户端的 JavaScript 覆写脚本并启用。
 
-- FlClash：工具 → 进阶配置 → 脚本 → 新建脚本，粘贴 `host/mihomo-override.js`；再到当前配置卡片的「扩展」里启用；
-- Clash Verge Rev：订阅页底部「全局扩展脚本」→ 编辑文件，粘贴脚本；或右键单个订阅选择「扩展脚本」；
-- Clash Party：左侧「覆写」→ 新建 JS 覆写，全局或按订阅启用。
+本仓库提供的是 mihomo 客户端常见的 JavaScript 覆写脚本格式（入口为 `function main(config) { ... return config; }`）。它不是所有客户端都通用：不同软件的覆写入口、格式和支持情况不一样，下面按客户端列出参考做法，**具体以所用客户端版本和官方文档为准**：
 
-脚本在每次生成运行配置时执行，自动把订阅中所有节点 `server` 的 `DIRECT` 规则插到 `config.rules` 最前面，订阅更新和节点变化后仍然生效。只在支持持久覆写脚本的客户端有效（如 ClashX.Meta、部分闭源/iOS 客户端不支持）。
+| 客户端 | 本 JS 脚本支持情况 | 配置参考 |
+|---|---|---|
+| **FlClash**（v0.8.85+） | 支持 JS 覆写脚本 | 工具 → 进阶配置 → 脚本 → 新建脚本，粘贴 `host/mihomo-override.js`；再回配置页打开目标配置的「扩展」，选择该脚本并应用 |
+| **Clash Verge Rev** | 支持 JS 扩展脚本 | 订阅页底部「全局扩展脚本」→ 编辑文件，粘贴脚本并保存；或右键单个订阅选择「扩展脚本」；全局扩展脚本与订阅扩展脚本可同时生效 |
+| **Clash Party**（原 Mihomo Party） | 支持 JavaScript 覆写 | 左侧「覆写」→ 新建/导入 JavaScript 覆写并粘贴脚本；再进入「订阅管理」→ 目标订阅「编辑信息」→「覆写」中选中并保存 |
+| **Clash Nyanpasu 2.0** | 支持 JavaScript transform | 在 Profiles / Transforms 中新建 JavaScript 变换，粘贴 `main(config)` 脚本并绑定到目标订阅；也兼容 `export default function main(config)` 写法 |
+| **Sparkle** | 当前文档为 YAML 覆写 | 不能直接粘贴本 JS 脚本；需按 Sparkle 的 YAML 覆写格式改写等价规则，或关闭宿主 TUN |
+| **其他客户端**（ClashX 系列、移动端、闭源/iOS 客户端等） | 以实际版本为准 | 先确认客户端是否存在 JavaScript/JS 覆写入口；只支持 YAML/Merge/模块语法的客户端不能直接套用本脚本，需改写为对应格式或关闭宿主 TUN |
+
+脚本在客户端每次生成运行配置时自动执行，把订阅中所有节点 `server` 的 `DIRECT` 规则插到 `config.rules` 最前面，订阅更新和节点变化后仍然生效。脚本只依赖 `config.proxies` 与 `config.rules`，但仍需目标客户端支持上述 JS 覆写入口；配置后请在客户端运行时配置中确认规则头部出现对应 `DIRECT` 规则。
 
 配置后在宿主验证（TUN 保持开启）：
 
@@ -280,8 +287,8 @@ Windows：
 - 删除镜像 `dev-netgw:local`（保留用 `--keep-image`）；
 - 删除 `.gw-ports`；
 - 若 `sbx settings get proxy.sandbox` 等于 `http://127.0.0.1:<网关端口>`，取消该设置（或使用 `--sbx-proxy` 恢复指定代理），并提示对已有沙箱执行 `sbx daemon restart`；
-- **不会**删除 `.env`、`local-config/`（除非 `--purge`），也不会修改宿主代理客户端里的覆写脚本；FlClash / Clash Verge Rev / Clash Party 中需手动停用或删除 `mihomo-override.js` 对应的脚本/扩展。
-- 清理后如需回退到本机 FlClash 代理：`sbx settings set proxy.sandbox http://127.0.0.1:7890 && sbx daemon restart`。
+- **不会**删除 `.env`、`local-config/`（除非 `--purge`），也不会修改宿主代理客户端里的覆写脚本；请在宿主代理客户端中手动停用或删除 `mihomo-override.js` 对应的脚本/扩展（具体入口因客户端而异）。
+- 清理后如需回退到本机代理客户端（如 FlClash）：`sbx settings set proxy.sandbox http://127.0.0.1:7890 && sbx daemon restart`。
 
 ## 目录结构
 
@@ -324,7 +331,7 @@ Windows：
 ## 限制与排障
 
 - **首次构建需要联网**：拉取 Docker Hub 基础镜像、Alpine 包和 GitHub 上固定版本的 MetaCubeXD；
-- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（关闭宿主 TUN，或使用 `host/mihomo-override.js` 在支持的客户端里让节点连接直连）；
+- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量。推荐在支持 JavaScript 覆写的宿主客户端中，把 `host/mihomo-override.js` 配置为覆写脚本并启用，让代理节点的连接走直连（FlClash、Clash Verge Rev、Clash Party、Clash Nyanpasu 等各有自己的入口和格式，不能一概而论，详见「宿主 TUN 共存（可选覆写脚本）」中的分客户端说明）。只支持 YAML 覆写或不支持 JS 覆写的客户端不能直接使用本脚本，需要改写为对应格式，或关闭宿主 TUN / 改用不受 TUN 管辖的出口；
 - **远程 Docker 主机**：`127.0.0.1:19090` 是 Docker 主机的回环地址，需要 SSH 端口转发才能从本机浏览器访问；
 - **端口冲突**：宿主 17890 / 19090 被占用时修改 `compose.yml` 的端口映射与 `GW_UI_PORT`（同时 `init.py` 自动登录会用新 `GW_UI_PORT`）；
 - **Windows**：PowerShell 用 `.\gw.ps1`，CMD 用 `gw.cmd`，或直接调用 `docker compose` / `docker exec`；`.env` 建议 UTF-8 无 BOM；需要 Docker Desktop 的 Linux 容器模式；
