@@ -1,4 +1,4 @@
-# sbx-mihomo-gateway host CLI for Windows PowerShell.
+# claude-smg host CLI for Windows PowerShell.
 # Usage: .\gw.ps1 <command> [args]   (same commands as ./gw)
 param(
     [Parameter(Position = 0)]

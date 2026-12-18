@@ -1,4 +1,4 @@
-# AGENTS.md — sbx-mihomo-gateway
+# AGENTS.md — claude-smg
 
 > 项目级规则。修改本仓库前先读本文件；面向人的完整说明见 `README.md`。
 > 本文件描述必须保持的行为约定与验证方式，不重复 README 的全部用法。

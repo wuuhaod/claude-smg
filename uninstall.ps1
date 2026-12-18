@@ -1,4 +1,4 @@
-# One-click uninstaller for sbx-mihomo-gateway (Windows PowerShell).
+# One-click uninstaller for claude-smg (Windows PowerShell).
 $ErrorActionPreference = 'Stop'
 
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,7 +14,7 @@ $SbxProxy = ''
 
 function Usage {
     @"
-sbx-mihomo-gateway uninstall
+claude-smg uninstall
 
 Usage:
   .\uninstall.ps1 [options]
