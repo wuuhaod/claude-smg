@@ -1,11 +1,14 @@
+# sbx sandbox-kit mixin：把隔离脚本打包进沙箱镜像，并在沙箱启动时以 root 执行。
 # syntax=docker/sandbox-kit:3
 schemaVersion: "3"
 kind: mixin
 
+# 构建阶段只负责放置脚本；不修改沙箱原有基础镜像。
 build: |
   FROM scratch
   COPY net-isolate.sh /usr/local/bin/sbx-net-isolate.sh
 
+# 生命周期钩子：沙箱启动时调用一次，封禁 DNS/UDP/IPv6 直连。
 capabilities:
   - type: com.docker.sandbox/lifecycle@1
     config:

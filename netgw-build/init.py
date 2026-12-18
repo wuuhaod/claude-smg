@@ -1,5 +1,15 @@
 #!/usr/bin/env python3
-"""Fetch the Clash/mihomo subscription and write a container-gateway config."""
+"""Generate the container mihomo gateway config from SUB_URL.
+
+流程：
+1. 下载订阅 YAML（SUB_URL 必须配置）。
+2. 强制写入监听端口和控制端口；模式仅允许 rule/global；规则统一收敛为 MATCH,<selector>。
+3. 选择节点选择组（GW_GLOBAL_GROUP > 常见组名 > 第一个 select 组 > 第一个组 > 合成）。
+4. 关闭 TUN 和 geo 自动更新（网关只做前向代理，不在容器内做流量劫持）。
+5. 生成 nginx 配置：/proxies 与 /configs 走 guard 拦截 DIRECT，其余请求透传到 mihomo API。
+6. 生成 MetaCubeXD 的 config.js，预填本机 API 地址和 secret，实现打开即自动连接。
+7. 以 0600 权限原子替换 config.yaml，并把默认节点组写入 selector_group。
+"""
 import json
 import os
 import sys
@@ -14,6 +24,7 @@ SELECTOR_FILE = os.path.join(CONFIG_DIR, "selector_group")
 
 
 def pick_selector(cfg):
+    """按优先级选择默认节点组；必要时从 proxies 合成一个选择组。"""
     groups = [g for g in (cfg.get("proxy-groups") or []) if isinstance(g, dict) and g.get("name")]
     names = [g["name"] for g in groups]
     override = os.environ.get("GW_GLOBAL_GROUP", "").strip()
@@ -41,6 +52,7 @@ def main() -> int:
         print("netgw init: SUB_URL is required", file=sys.stderr)
         return 1
 
+    # 下载订阅并解析为 YAML mapping。
     req = urllib.request.Request(sub_url, headers={"User-Agent": "mihomo/netgw"})
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -58,12 +70,14 @@ def main() -> int:
         print("netgw init: subscription is not a yaml mapping", file=sys.stderr)
         return 1
 
+    # 读取网关端口、鉴权密钥和默认模式配置。
     secret = os.environ.get("GW_SECRET", "").strip()
     mixed_port = int(os.environ.get("GW_MIXED_PORT", "7890"))
     ctl_port = int(os.environ.get("GW_CTL_PORT", "9091"))
     edge_port = int(os.environ.get("GW_EDGE_PORT", "9090"))
     guard_port = int(os.environ.get("GW_GUARD_PORT", "9092"))
 
+    # 强制覆盖会影响容器网关行为的字段，避免订阅自带配置破坏约定。
     cfg["mixed-port"] = mixed_port
     cfg["allow-lan"] = True
     cfg["bind-address"] = "*"
@@ -72,6 +86,7 @@ def main() -> int:
         cfg["mode"] = mode
     elif cfg.get("mode") not in ("rule", "global"):
         cfg["mode"] = "rule"
+    # 规则统一强制走 selector，禁止订阅携带 DIRECT / 规则分流。
     selector = pick_selector(cfg)
     if not selector:
         print("netgw init: no proxy group or proxies found", file=sys.stderr)
@@ -82,6 +97,7 @@ def main() -> int:
         cfg["secret"] = secret
     cfg["external-ui"] = os.path.join(CONFIG_DIR, "ui")
 
+    # 容器网关不需要 TUN：sbx daemon 已把出站流量作为前向代理发到 7890。
     tun = cfg.get("tun")
     if not isinstance(tun, dict):
         tun = {}
@@ -91,6 +107,7 @@ def main() -> int:
 
     os.makedirs(CONFIG_DIR, exist_ok=True)
 
+    # nginx 位于 guard 前：仅 /proxies 和 /configs 走 guard，其余 API/UI 直通 mihomo。
     nginx_dir = "/etc/nginx/http.d"
     if os.path.isdir(nginx_dir):
         nginx_conf = (
@@ -120,6 +137,7 @@ def main() -> int:
         with open(os.path.join(nginx_dir, "default.conf"), "w") as fh:
             fh.write(nginx_conf)
 
+    # MetaCubeXD 首次打开自动连接本机 API（地址和 secret 预写入 localStorage）。
     ui_dir = cfg["external-ui"]
     public_api_url = os.environ.get("GW_PUBLIC_API_URL") or (
         f"http://127.0.0.1:{os.environ.get('GW_UI_PORT', '19090')}"
@@ -141,6 +159,7 @@ def main() -> int:
         with open(os.path.join(ui_dir, "config.js"), "w") as fh:
             fh.write(config_js)
 
+    # 原子写入配置文件，避免 mihomo 读到半截 YAML。
     fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix=".config.", suffix=".yaml")
     try:
         with os.fdopen(fd, "w") as fh:
@@ -153,6 +172,7 @@ def main() -> int:
     with open(SELECTOR_FILE, "w") as fh:
         fh.write(selector + "\n")
 
+    # 输出摘要，便于 docker logs / docker compose logs 排查初始化结果。
     nodes = len(cfg.get("proxies") or [])
     groups = [g.get("name") for g in (cfg.get("proxy-groups") or []) if isinstance(g, dict)]
     print(

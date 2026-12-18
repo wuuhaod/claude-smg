@@ -1,5 +1,7 @@
 # claude-smg host CLI for Windows PowerShell.
-# Usage: .\gw.ps1 <command> [args]   (same commands as ./gw)
+# 功能与 ./gw 保持一致：读取 .env、选择空闲端口（写入 .gw-ports）、
+# 通过 docker compose 管理 dev-netgw，并同步 sbx proxy.sandbox；其余命令转发给容器内 netgw。
+# Usage: .\gw.ps1 <command> [args]
 param(
     [Parameter(Position = 0)]
     [string]$Command,
@@ -34,6 +36,7 @@ if (-not (Test-Path -LiteralPath $EnvFile)) {
 
 if ($null -eq $Rest) { $Rest = @() }
 
+# 读取配置：进程环境变量优先，其次 .env 文件中的最后一条 KEY=...。
 function Get-EnvValue([string]$Key) {
     $v = [Environment]::GetEnvironmentVariable($Key, 'Process')
     if (-not [string]::IsNullOrWhiteSpace($v)) { return $v }
@@ -48,6 +51,7 @@ function Get-EnvValue([string]$Key) {
     return ''
 }
 
+# 读取 .gw-ports 中上次保存的端口。
 function Get-StateValue([string]$Key) {
     if (-not (Test-Path -LiteralPath $StateFile)) { return '' }
     $pattern = '^' + [regex]::Escape($Key) + '='
@@ -56,6 +60,7 @@ function Get-StateValue([string]$Key) {
     return (($line -split '=', 2)[1]).Trim()
 }
 
+# 尝试绑定 127.0.0.1:Port，判断端口是否空闲。
 function Test-PortFree([int]$Port) {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
     try {
@@ -68,6 +73,7 @@ function Test-PortFree([int]$Port) {
     }
 }
 
+# 查询 dev-netgw 容器端口映射到宿主机的端口。
 function Get-ContainerHostPort([string]$Internal) {
     $baseArgs = @()
     if ($env:DOCKER_CONTEXT) { $baseArgs += @('-c', $env:DOCKER_CONTEXT) }
@@ -78,12 +84,15 @@ function Get-ContainerHostPort([string]$Internal) {
     return ''
 }
 
+# 端口可复用条件：本容器已发布该端口，或宿主机端口空闲。
 function Test-PortUsable([int]$Port, [string]$Internal) {
     $own = Get-ContainerHostPort $Internal
     if ($own -eq "$Port") { return $true }
     return (Test-PortFree $Port)
 }
 
+# 端口选择优先级：显式配置 > 已保存值 > 从默认值起向上扫描 200 个端口。
+# Avoid 用于避免代理端口和 UI 端口互相冲突。
 function Pick-Port([string]$Label, [string]$Internal, [int]$Default, [string]$Explicit, [string]$Saved, [int]$Avoid) {
     if ($Explicit) {
         if ($Explicit -notmatch '^\d+$') {
@@ -112,6 +121,7 @@ function Pick-Port([string]$Label, [string]$Internal, [int]$Default, [string]$Ex
     exit 1
 }
 
+# 解析并持久化代理端口（容器 7890）和 UI/API 端口（容器 9090）。
 function Resolve-Ports {
     $expProxy = Get-EnvValue 'GW_PROXY_PORT'
     $expUi = Get-EnvValue 'GW_UI_PORT'
@@ -125,6 +135,8 @@ function Resolve-Ports {
     ) -Encoding ascii
 }
 
+# 把 sbx 全局沙箱出站代理指向本网关；GW_SBX_SKIP=1 可跳过。
+# 新沙箱立即生效；已存在沙箱需要重启 sbx daemon。
 function Configure-Sbx {
     if ($env:GW_SBX_SKIP -eq '1') { return }
     if (-not (Get-Command sbx -ErrorAction SilentlyContinue)) { return }
@@ -142,6 +154,7 @@ function Configure-Sbx {
     }
 }
 
+# 调用 docker，并透传 DOCKER_CONTEXT 指定的上下文。
 function Invoke-Docker {
     param([string[]]$DockerArgs)
     $baseArgs = @()
@@ -152,6 +165,7 @@ function Invoke-Docker {
 
 $ComposeArgs = @('compose', '--env-file', $EnvFile, '-f', $ComposeFile)
 
+# 子命令分发：up/sbx 处理端口与 sbx 配置，其余交给 compose 或容器内 netgw。
 switch ($Command) {
     'up' {
         Resolve-Ports

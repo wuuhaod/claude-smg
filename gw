@@ -1,5 +1,13 @@
 #!/bin/sh
+# claude-smg 宿主机 CLI（macOS / Linux）。
+# 职责：
+#   1. 读取同目录 .env（不提交）和服务配置；
+#   2. 为 dev-netgw 选择可用 localhost 端口（代理 / 控制台），结果写入 .gw-ports；
+#   3. 调用 docker compose 启停/构建/查看 dev-netgw，并同步 sbx proxy.sandbox；
+#   4. 其余命令转发到容器内 /usr/local/bin/netgw（节点/模式/诊断等）。
+# 用法：./gw up|down|restart|build|logs|sbx|<netgw 子命令...>
 set -eu
+# DIR 始终是脚本所在目录，确保从任意 cwd 调用都能找到 .env 和 compose.yml。
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENV_FILE="$DIR/.env"
 STATE_FILE="$DIR/.gw-ports"
@@ -9,6 +17,7 @@ if [ ! -f "$ENV_FILE" ]; then
   exit 1
 fi
 
+# 调用 docker；允许用 DOCKER_CONTEXT 指定 OrbStack/colima/desktop 等上下文。
 dk() {
   if [ -n "${DOCKER_CONTEXT:-}" ]; then
     docker -c "$DOCKER_CONTEXT" "$@"
@@ -17,6 +26,7 @@ dk() {
   fi
 }
 
+# 读取配置值：环境变量优先，其次 .env 文件中的最后一条 KEY=...。
 env_or_file() {
   key="$1"
   val=$(printenv "$key" 2>/dev/null || true)
@@ -26,6 +36,7 @@ env_or_file() {
   printf '%s' "$val"
 }
 
+# .gw-ports 保存上次选中的宿主端口，避免每次 up 都换端口。
 state_get() {
   key="$1"
   if [ -f "$STATE_FILE" ]; then
@@ -33,17 +44,20 @@ state_get() {
   fi
 }
 
+# 原子写入当前选中的端口。
 state_write() {
   tmp="${STATE_FILE}.$$"
   printf 'GW_PROXY_PORT=%s\nGW_UI_PORT=%s\n' "$PROXY_PORT" "$UI_PORT" > "$tmp"
   mv "$tmp" "$STATE_FILE"
 }
 
+# 查询 dev-netgw 某个容器端口当前映射到宿主的哪个端口。
 container_host_port() {
   internal="$1"
   dk port dev-netgw "$internal" 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' | tr -d '\r' || true
 }
 
+# 判断 127.0.0.1:port 是否能绑定；依次尝试 python3 / lsof / nc。
 port_free() {
   p="$1"
   if command -v python3 >/dev/null 2>&1; then
@@ -64,6 +78,7 @@ PY
   return 0
 }
 
+# 端口可用：要么当前 dev-netgw 已经发布到该端口（允许复用），要么本机空闲。
 port_usable() {
   p="$1"
   internal="$2"
@@ -74,6 +89,8 @@ port_usable() {
   port_free "$p"
 }
 
+# 端口选择优先级：显式配置/环境变量 > 上次保存值 > 从默认值开始向上扫描 200 个端口。
+# avoid 用于避免代理端口和 UI 端口冲突。
 pick_port() {
   label="$1"
   internal="$2"
@@ -126,6 +143,7 @@ pick_port() {
   exit 1
 }
 
+# 解析代理端口（容器 7890）和 UI/API 端口（容器 9090），写入 .gw-ports。
 resolve_ports() {
   exp_proxy=$(env_or_file GW_PROXY_PORT)
   exp_ui=$(env_or_file GW_UI_PORT)
@@ -136,6 +154,8 @@ resolve_ports() {
   state_write
 }
 
+# 把 sbx 的全局沙箱出站代理指向当前网关；GW_SBX_SKIP=1 可跳过。
+# 新沙箱立即生效；已存在沙箱需重启 sbx daemon。
 configure_sbx() {
   if [ "${GW_SBX_SKIP:-0}" = "1" ]; then
     return 0
@@ -156,6 +176,7 @@ configure_sbx() {
   fi
 }
 
+# 子命令分发：up/sbx 负责编排与 sbx 设置，其他命令交给 compose 或容器内 netgw。
 case "${1:-}" in
   up)
     shift
@@ -174,5 +195,6 @@ case "${1:-}" in
   restart) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" restart "$@" ;;
   build) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" build "$@" ;;
   logs) shift; dk logs -f --tail=100 dev-netgw "$@" ;;
+  # 未列出的命令直接转发给容器内 netgw（status/groups/node/mode/update 等）。
   *) dk exec -i dev-netgw netgw "$@" ;;
 esac

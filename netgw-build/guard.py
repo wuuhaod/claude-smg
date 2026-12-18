@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Loopback API guard for netgw.
 
-Blocks selecting DIRECT in any proxy group (including GLOBAL) and blocks
-switching the running mode to direct. All other API calls pass through.
+暴露在 nginx 后、mihomo controller 前，负责：
+- 拦截任意代理组（包括 GLOBAL）选择 DIRECT；
+- 拦截把运行模式切换为 direct；
+- 其余请求原样透传到 127.0.0.1:9091 的 mihomo API。
 """
 import http.client
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# 只监听容器 loopback；上游是 mihomo 控制端口。
 LISTEN_HOST = "127.0.0.1"
 LISTEN_PORT = int(os.environ.get("GW_GUARD_PORT", "9092"))
 UP_HOST = "127.0.0.1"
@@ -17,6 +20,7 @@ BLOCKED_NAMES = {"DIRECT"}
 BLOCKED_MODES = {"direct"}
 
 
+# 检查请求是否试图选择 DIRECT 或切换到 direct 模式；允许时返回 None。
 def check_block(method, path, body):
     path_only = path.split("?", 1)[0]
     if method in ("PUT", "PATCH") and (
@@ -40,6 +44,7 @@ def check_block(method, path, body):
     return None
 
 
+# 最小反向代理/拦截处理器：先检查写操作，再转发给上游 API。
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "netgw-guard"
@@ -111,6 +116,7 @@ class Handler(BaseHTTPRequestHandler):
     do_OPTIONS = _handle
 
 
+# 启动多线程 HTTP 服务，常驻容器后台。
 def main():
     srv = ThreadingHTTPServer((LISTEN_HOST, LISTEN_PORT), Handler)
     srv.daemon_threads = True

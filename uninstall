@@ -1,5 +1,8 @@
 #!/bin/sh
-# One-click uninstaller for claude-smg (POSIX: macOS / Linux).
+# claude-smg 一键卸载脚本（macOS / Linux）。
+# 默认清理：dev-netgw 容器/compose 网络、dev-netgw:local 镜像、.gw-ports，
+#           以及指向本网关端口的 sbx proxy.sandbox（不会修改宿主代理客户端脚本）。
+# --purge 才会删除 .env 与 local-config/；--dry-run 只打印将要执行的动作。
 set -eu
 
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -13,6 +16,7 @@ KEEP_IMAGE=0
 DRY_RUN=0
 SBX_PROXY=""
 
+# 打印用法和默认清理范围。
 usage() {
   cat <<'EOF'
 claude-smg uninstall
@@ -45,6 +49,7 @@ die() {
   exit 1
 }
 
+# 解析命令行选项（不修改任何状态）。
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -y|--yes) ASSUME_YES=1 ;;
@@ -70,6 +75,7 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 
+# 调用 docker，支持 DOCKER_CONTEXT（与 gw 脚本保持一致）。
 dk() {
   if [ -n "${DOCKER_CONTEXT:-}" ]; then
     docker -c "$DOCKER_CONTEXT" "$@"
@@ -78,7 +84,8 @@ dk() {
   fi
 }
 
-# Resolve the gateway's published proxy port before removing the container.
+# 在删除容器前先解析网关发布到宿主机的代理端口：
+# 优先读 .gw-ports，其次问 docker port，最后回退默认值 17890。
 PROXY_PORT=""
 if [ -f "$STATE_FILE" ]; then
   PROXY_PORT=$(grep -E '^GW_PROXY_PORT=' "$STATE_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
@@ -88,6 +95,7 @@ if [ -z "$PROXY_PORT" ] && command -v docker >/dev/null 2>&1; then
 fi
 [ -n "$PROXY_PORT" ] || PROXY_PORT="17890"
 
+# --dry-run 只打印计划，不执行删除或修改 sbx 设置。
 if [ "$DRY_RUN" = 1 ]; then
   printf '[dry-run] would remove compose stack/container dev-netgw and its network\n'
   if [ "$KEEP_IMAGE" = 0 ]; then
@@ -105,6 +113,7 @@ if [ "$DRY_RUN" = 1 ]; then
   exit 0
 fi
 
+# 未传 --yes 时要求交互确认；非交互环境下直接失败，避免误删。
 if [ "$ASSUME_YES" = 0 ]; then
   if [ ! -t 0 ]; then
     die "confirmation required; pass --yes"
@@ -121,6 +130,7 @@ if [ "$ASSUME_YES" = 0 ]; then
   esac
 fi
 
+# 清理 Docker 资源：优先 compose down 以删除项目网络，再兜底删除同名容器。
 if command -v docker >/dev/null 2>&1; then
   # Prefer compose down so the project network is removed too.
   if [ -f "$COMPOSE_FILE" ]; then
@@ -139,6 +149,7 @@ else
   printf 'uninstall: docker not found; skipping container/image cleanup\n' >&2
 fi
 
+# 恢复 sbx 代理设置：指定 --sbx-proxy 则改为该值，否则仅当当前值指向本网关时取消。
 if command -v sbx >/dev/null 2>&1; then
   cur=$(sbx settings get proxy.sandbox 2>/dev/null || true)
   if [ -n "$SBX_PROXY" ]; then
@@ -160,6 +171,7 @@ if command -v sbx >/dev/null 2>&1; then
   fi
 fi
 
+# 清理本地状态文件；敏感的 .env / local-config 仅在 --purge 时删除。
 rm -f "$STATE_FILE"
 if [ "$PURGE" = 1 ]; then
   rm -f "$ENV_FILE"

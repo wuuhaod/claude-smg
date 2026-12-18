@@ -13,6 +13,9 @@
  *
  * The script runs every time the client generates a runtime config, so
  * subscription updates and node changes are picked up automatically.
+ *
+ * 中文简述：把订阅中每个代理节点的 server 地址放到规则最前面并设为 DIRECT，
+ * 防止宿主 TUN 再次劫持容器网关访问节点（避免 REALITY/TLS 握手失败）。
  */
 function main(config) {
   const bypass = [];
@@ -31,6 +34,7 @@ function main(config) {
     if (seen.has(server)) continue;
     seen.add(server);
 
+    // 按 IPv4 / IPv6 / 域名生成对应的直连规则；no-resolve 避免额外 DNS 解析。
     if (/^\d{1,3}(\.\d{1,3}){3}$/.test(server)) {
       bypass.push(`IP-CIDR,${server}/32,DIRECT,no-resolve`);
     } else if (server.includes(":")) {
@@ -40,6 +44,7 @@ function main(config) {
     }
   }
 
+  // 直连规则放在最前，保证优先于订阅原有规则。
   config.rules = [...bypass, ...(config.rules || [])];
   return config;
 }

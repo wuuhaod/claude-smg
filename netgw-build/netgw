@@ -1,4 +1,7 @@
 #!/bin/sh
+# 容器内 CLI，由宿主机 ./gw <command> 通过 docker exec 调用。
+# 通过 mihomo REST API（127.0.0.1:9091，Bearer GW_SECRET）查询/切换节点与模式；
+# 本地拒绝 DIRECT/direct 模式，容器内 guard 也会兜底拦截。
 set -u
 
 CONFIG=/root/.config/mihomo/config.yaml
@@ -7,16 +10,20 @@ AUTH="Authorization: Bearer ${GW_SECRET:-}"
 PROXY="http://127.0.0.1:${GW_MIXED_PORT:-7890}"
 UI_PORT="${GW_UI_PORT:-19090}"
 
+# 统一错误输出并退出。
 die() { printf 'netgw: %s\n' "$*" >&2; exit 1; }
 
+# 带鉴权头调用 mihomo REST API（curl -f 遇到 HTTP 错误会失败）。
 api() {
   curl -fsS -H "$AUTH" "$@"
 }
 
+# URL 编码路径或查询参数。
 qenc() {
   python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$1"
 }
 
+# 默认节点组优先级：selector_group 文件 > 节点选择 > PROXY > 第一个 Selector 组。
 default_group() {
   hint=$(cat /root/.config/mihomo/selector_group 2>/dev/null | head -n 1 || true)
   api "$API/proxies" | jq -r --arg hint "$hint" '
@@ -29,6 +36,7 @@ default_group() {
   ' | head -n 1
 }
 
+# 打印命令帮助。
 usage() {
   cat <<'EOF'
 Usage: netgw <command> [args]
@@ -51,6 +59,7 @@ Usage: netgw <command> [args]
 EOF
 }
 
+# 查看版本、当前模式、端口和各选择组的当前节点。
 cmd_status() {
   ver=$(api "$API/version" | jq -r '.version')
   mode=$(api "$API/configs" | jq -r '.mode')
@@ -62,10 +71,12 @@ cmd_status() {
   api "$API/proxies" | jq -r '.proxies | to_entries[] | select(.value.type == "Selector") | "  \(.key): \(.value.now)"'
 }
 
+# 列出所有选择组及其当前选择。
 cmd_groups() {
   api "$API/proxies" | jq -r '.proxies | to_entries[] | select(.value.type == "Selector") | "\(.key): \(.value.now)"'
 }
 
+# 列出指定组内节点；默认组由 default_group 决定，当前节点前标记 *。
 cmd_nodes() {
   grp="${1:-}"
   [ -n "$grp" ] || grp=$(default_group)
@@ -78,6 +89,7 @@ cmd_nodes() {
   '
 }
 
+# 切换指定组节点（支持名称或列表序号）；拒绝 DIRECT。
 cmd_node() {
   [ $# -ge 1 ] || die "usage: netgw node <name|index> [group]"
   want="$1"; grp="${2:-}"
@@ -103,6 +115,7 @@ cmd_node() {
   echo "group $grp -> $name"
 }
 
+# 查看或切换运行模式（仅 rule/global，拒绝 direct）。
 cmd_mode() {
   if [ $# -eq 0 ]; then
     api "$API/configs" | jq -r '.mode'
@@ -119,12 +132,14 @@ cmd_mode() {
   echo "mode -> $1"
 }
 
+# 打印控制台/API 地址和 secret。
 cmd_url() {
   echo "UI:     http://127.0.0.1:${UI_PORT}/ui/"
   echo "API:    http://127.0.0.1:${UI_PORT}/"
   echo "Secret: ${GW_SECRET:-}"
 }
 
+# 通过容器内代理端口发请求，验证出网链路。
 cmd_test() {
   url="${1:-https://www.gstatic.com/generate_204}"
   curl -sS --max-time 25 -x "$PROXY" -o /dev/null \
@@ -132,6 +147,7 @@ cmd_test() {
     || die "request failed: $url"
 }
 
+# 调用 mihomo API 测试当前节点组的延迟。
 cmd_delay() {
   grp="${1:-}"
   [ -n "$grp" ] || grp=$(default_group)
@@ -140,12 +156,14 @@ cmd_delay() {
   api "$API/proxies/$(qenc "$grp")/delay?url=$(qenc "$url")&timeout=5000" | jq .
 }
 
+# 重新拉取订阅、校验配置并热重载。
 cmd_update() {
   python3 /usr/local/bin/netgw_init.py || exit 1
   /mihomo -t -f "$CONFIG" >/dev/null || die "config validation failed"
   cmd_reload
 }
 
+# 重载现有 config.yaml，并重新应用默认 GLOBAL/默认节点。
 cmd_reload() {
   api -X PUT -H 'Content-Type: application/json' \
     -d "$(jq -n --arg p "$CONFIG" '{path:$p}')" \
@@ -154,6 +172,7 @@ cmd_reload() {
   echo "config reloaded"
 }
 
+# 直接透传方法/路径/JSON 到 mihomo API（调试用）。
 cmd_raw() {
   [ $# -ge 2 ] || die "usage: netgw raw <METHOD> <path> [json]"
   method="$1"; path="$2"; data="${3:-}"
@@ -165,6 +184,7 @@ cmd_raw() {
   echo
 }
 
+# 命令分发。
 [ $# -ge 1 ] || { usage; exit 1; }
 cmd="$1"; shift
 case "$cmd" in
