@@ -6,8 +6,8 @@ services:
     container_name: dev-netgw
     restart: unless-stopped
     ports:
-      - "127.0.0.1:17890:7890"
-      - "127.0.0.1:19090:9090"
+      - "127.0.0.1:${GW_PROXY_PORT:-17890}:7890"
+      - "127.0.0.1:${GW_UI_PORT:-19090}:9090"
     volumes:
       - "${NETGW_LOCAL_DIR:-./local-config}:/run/netgw/local:ro"
     environment:
@@ -17,7 +17,7 @@ services:
       GW_CTL_PORT: "9091"
       GW_EDGE_PORT: "9090"
       GW_GUARD_PORT: "9092"
-      GW_UI_PORT: "19090"
+      GW_UI_PORT: "${GW_UI_PORT:-19090}"
       GW_MODE: "${GW_MODE:-global}"
       GW_GLOBAL_GROUP: "${GW_GLOBAL_GROUP:-}"
       GW_DEFAULT_NODE: "${GW_DEFAULT_NODE:-}"

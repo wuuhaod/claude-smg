@@ -2,6 +2,7 @@
 set -eu
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ENV_FILE="$DIR/.env"
+STATE_FILE="$DIR/.gw-ports"
 
 if [ ! -f "$ENV_FILE" ]; then
   echo "gw: missing $ENV_FILE; run: cp .env.example .env and fill SUB_URL / GW_SECRET" >&2
@@ -16,8 +17,159 @@ dk() {
   fi
 }
 
+env_or_file() {
+  key="$1"
+  val=$(printenv "$key" 2>/dev/null || true)
+  if [ -z "$val" ] && [ -f "$ENV_FILE" ]; then
+    val=$(grep -E "^[[:space:]]*${key}=" "$ENV_FILE" | tail -n 1 | sed -E "s/^[[:space:]]*${key}=//; s/^\"(.*)\"$/\1/; s/^'(.*)'$/\1/; s/[[:space:]]+$//" || true)
+  fi
+  printf '%s' "$val"
+}
+
+state_get() {
+  key="$1"
+  if [ -f "$STATE_FILE" ]; then
+    grep -E "^${key}=" "$STATE_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true
+  fi
+}
+
+state_write() {
+  tmp="${STATE_FILE}.$$"
+  printf 'GW_PROXY_PORT=%s\nGW_UI_PORT=%s\n' "$PROXY_PORT" "$UI_PORT" > "$tmp"
+  mv "$tmp" "$STATE_FILE"
+}
+
+container_host_port() {
+  internal="$1"
+  dk port dev-netgw "$internal" 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' | tr -d '\r' || true
+}
+
+port_free() {
+  p="$1"
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$p" <<'PY' >/dev/null 2>&1
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.bind(("127.0.0.1", int(sys.argv[1])))
+s.close()
+PY
+    return $?
+  fi
+  if command -v lsof >/dev/null 2>&1; then
+    if lsof -nP -iTCP:"$p" -sTCP:LISTEN >/dev/null 2>&1; then return 1; else return 0; fi
+  fi
+  if command -v nc >/dev/null 2>&1; then
+    if nc -z 127.0.0.1 "$p" >/dev/null 2>&1; then return 1; else return 0; fi
+  fi
+  return 0
+}
+
+port_usable() {
+  p="$1"
+  internal="$2"
+  own=$(container_host_port "$internal" || true)
+  if [ -n "$own" ] && [ "$own" = "$p" ]; then
+    return 0
+  fi
+  port_free "$p"
+}
+
+pick_port() {
+  label="$1"
+  internal="$2"
+  default="$3"
+  explicit="$4"
+  saved="$5"
+  avoid="$6"
+
+  if [ -n "$explicit" ]; then
+    case "$explicit" in
+      *[!0-9]*) echo "gw: invalid $label: $explicit" >&2; exit 1 ;;
+    esac
+    if [ -n "$avoid" ] && [ "$explicit" = "$avoid" ]; then
+      echo "gw: $label conflicts with GW_PROXY_PORT ($avoid)" >&2
+      exit 1
+    fi
+    if port_usable "$explicit" "$internal"; then
+      printf '%s\n' "$explicit"
+      return 0
+    fi
+    echo "gw: $label port $explicit is already in use; change it or unset it to auto-select" >&2
+    exit 1
+  fi
+
+  if [ -n "$saved" ]; then
+    case "$saved" in
+      *[!0-9]*) ;;
+      *)
+        if [ -z "$avoid" ] || [ "$saved" != "$avoid" ]; then
+          if port_usable "$saved" "$internal"; then
+            printf '%s\n' "$saved"
+            return 0
+          fi
+        fi
+        ;;
+    esac
+  fi
+
+  p="$default"
+  n=0
+  while [ "$n" -lt 200 ]; do
+    if { [ -z "$avoid" ] || [ "$p" != "$avoid" ]; } && port_usable "$p" "$internal"; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+    p=$((p + 1))
+    n=$((n + 1))
+  done
+  echo "gw: no free port found for $label starting at $default" >&2
+  exit 1
+}
+
+resolve_ports() {
+  exp_proxy=$(env_or_file GW_PROXY_PORT)
+  exp_ui=$(env_or_file GW_UI_PORT)
+  saved_proxy=$(state_get GW_PROXY_PORT)
+  saved_ui=$(state_get GW_UI_PORT)
+  PROXY_PORT=$(pick_port GW_PROXY_PORT 7890/tcp 17890 "$exp_proxy" "$saved_proxy" "")
+  UI_PORT=$(pick_port GW_UI_PORT 9090/tcp 19090 "$exp_ui" "$saved_ui" "$PROXY_PORT")
+  state_write
+}
+
+configure_sbx() {
+  if [ "${GW_SBX_SKIP:-0}" = "1" ]; then
+    return 0
+  fi
+  if ! command -v sbx >/dev/null 2>&1; then
+    return 0
+  fi
+  want="http://127.0.0.1:${PROXY_PORT}"
+  cur=$(sbx settings get proxy.sandbox 2>/dev/null || true)
+  if [ "$cur" = "$want" ]; then
+    echo "netgw: sbx proxy.sandbox already $want"
+    return 0
+  fi
+  if sbx settings set proxy.sandbox "$want" >/dev/null 2>&1; then
+    echo "netgw: sbx proxy.sandbox -> $want (new sandboxes use immediately; run 'sbx daemon restart' for existing sandboxes)"
+  else
+    echo "netgw: warning: failed to update sbx proxy.sandbox; run manually: sbx settings set proxy.sandbox $want" >&2
+  fi
+}
+
 case "${1:-}" in
-  up) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" up -d --build "$@" ;;
+  up)
+    shift
+    resolve_ports
+    export GW_PROXY_PORT="$PROXY_PORT" GW_UI_PORT="$UI_PORT"
+    dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" up -d --build "$@"
+    configure_sbx
+    echo "netgw: proxy http://127.0.0.1:${PROXY_PORT}  ui http://127.0.0.1:${UI_PORT}/ui/"
+    ;;
+  sbx)
+    shift
+    resolve_ports
+    configure_sbx
+    ;;
   down) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" down "$@" ;;
   restart) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" restart "$@" ;;
   build) shift; dk compose --env-file "$ENV_FILE" -f "$DIR/compose.yml" build "$@" ;;

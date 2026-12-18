@@ -64,6 +64,8 @@ cp .env.example .env
 ./gw status
 ```
 
+`./gw up` 会自动选择空闲的宿主端口（默认从 `17890` / `19090` 起；记录在 `.gw-ports`），并把 sbx 的 `proxy.sandbox` 指到当前代理端口；若 `GW_PROXY_PORT` / `GW_UI_PORT` 在 `.env` 中显式指定且被占用则直接报错。启动后会打印实际代理地址和 UI 地址，也可用 `./gw url` 查看。已有 sbx 沙箱如需立即切到新代理，执行 `sbx daemon restart`（新沙箱立即生效）；设置 `GW_SBX_SKIP=1` 可跳过自动修改 sbx。
+
 ### 只用本地配置文件（没有远程订阅 URL）
 
 把 Clash/mihomo YAML 放到仓库外的 `local-config/subscription.yaml`（目录已在 compose 中只读挂载到容器 `/run/netgw/local`），然后 `.env` 写：
@@ -77,7 +79,7 @@ GW_SECRET=<随机串>
 
 启动后访问网页控制台：
 
-- 地址：<http://127.0.0.1:19090/ui/>
+- 地址：<http://127.0.0.1:${GW_UI_PORT:-19090}/ui/>（`./gw up` 会打印实际选择；无冲突时默认 19090）
 - 自动登录到当前容器，无需手填 Secret；
 - 如需查看 Secret：`./gw url` 或查看本地 `.env`（不要提交到 git）。
 
@@ -99,7 +101,9 @@ DOCKER_CONTEXT=default ./gw up
   # 编辑 .env，填写 SUB_URL 与 GW_SECRET
   .\gw.ps1 up
   .\gw.ps1 status
-  ```
+   ```
+
+   Windows 版同样会自动选择空闲端口、写入 `.gw-ports`，并在检测到 `sbx` 时把 `proxy.sandbox` 指到实际代理端口（`GW_SBX_SKIP=1` 可跳过）。
 
   如果 PowerShell 执行策略阻止脚本：
 
@@ -133,7 +137,8 @@ DOCKER_CONTEXT=default ./gw up
 ## CLI
 
 ```bash
-./gw up                      # 构建镜像并启动容器
+./gw up                      # 自动选端口、构建并启动容器；同步 sbx proxy.sandbox
+./gw sbx                     # 只重新设置 sbx proxy.sandbox 指向当前代理端口
 ./gw down                    # 停止并删除容器
 ./gw restart                 # 重启容器
 ./gw build                   # 仅构建镜像
@@ -168,7 +173,9 @@ DOCKER_CONTEXT=default ./gw up
 | `GW_CTL_PORT` | `9091` | 容器内 mihomo controller 端口（仅监听 127.0.0.1） |
 | `GW_EDGE_PORT` | `9090` | 容器内 nginx 对外端口（映射宿主 19090） |
 | `GW_GUARD_PORT` | `9092` | 容器内 guard 端口（仅监听 127.0.0.1） |
-| `GW_UI_PORT` | `19090` | 宿主侧 UI/API 端口，用于生成自动登录 endpoint |
+| `GW_PROXY_PORT` | 自动 | 宿主侧代理端口（默认尝试 `17890`，被占用时自动递增）；显式设置且被占用时报错 |
+| `GW_UI_PORT` | 自动 | 宿主侧 UI/API 端口（默认尝试 `19090`）；调用 `gw up` 时写入容器用于自动登录 endpoint；显式设置且被占用时报错 |
+| `GW_SBX_SKIP` | 空 | 设为 `1` 时 `gw up` 不自动修改 `sbx settings proxy.sandbox` |
 
 ## 配置生成规则
 
@@ -190,6 +197,24 @@ DOCKER_CONTEXT=default ./gw up
 4. 生成 nginx 配置（`/etc/nginx/http.d/default.conf`）和 MetaCubeXD 的 `ui/config.js`；
 5. `defaults.py` 在 API 就绪后把 `GLOBAL` 默认设到 selector 组（只设置一次，不再后台轮询覆盖）。
 
+## 宿主 TUN 共存（可选覆写脚本）
+
+宿主代理客户端开启 TUN 时，可能需要让“容器网关到代理节点”的连接在宿主侧直连，否则会被宿主 TUN 二次代理并可能出现 TLS/REALITY 握手失败。可使用 `host/flclash-override.js`（FlClash / Clash Verge Rev / Clash Party 的 JS 覆写脚本语法）：
+
+- FlClash：工具 → 进阶配置 → 脚本 → 新建脚本，粘贴 `host/flclash-override.js`；再到当前配置卡片的「扩展」里启用；
+- Clash Verge Rev：订阅页底部「全局扩展脚本」→ 编辑文件，粘贴脚本；或右键单个订阅选择「扩展脚本」；
+- Clash Party：左侧「覆写」→ 新建 JS 覆写，全局或按订阅启用。
+
+脚本在每次生成运行配置时执行，自动把订阅中所有节点 `server` 的 `DIRECT` 规则插到 `config.rules` 最前面，订阅更新和节点变化后仍然生效。只在支持持久覆写脚本的客户端有效（如 ClashX.Meta、部分闭源/iOS 客户端不支持）。
+
+配置后在宿主验证（TUN 保持开启）：
+
+```bash
+curl -sS --max-time 20 -x http://127.0.0.1:17890 https://api.ipify.org
+```
+
+返回出口 IP 即正常；容器日志不应再出现 `REALITY authentication failed`。若仍失败，只能关闭宿主 TUN 或改用不受 TUN 管辖的出口。
+
 ## 目录结构
 
 ```text
@@ -201,6 +226,8 @@ DOCKER_CONTEXT=default ./gw up
 ├── gw                    # Linux/macOS POSIX CLI 包装（Compose / docker exec）
 ├── gw.ps1                # Windows PowerShell 等价包装脚本
 ├── gw.cmd                # Windows CMD 包装（调用 gw.ps1，绕过执行策略）
+├── host/
+│   └── flclash-override.js # 宿主客户端 JS 覆写脚本：节点 server 走 DIRECT，避免宿主 TUN 二次代理
 ├── README.md
 ├── AGENTS.md             # AI/协作者项目规则
 ├── CLAUDE.md             # Claude Code 速查入口
@@ -224,7 +251,7 @@ DOCKER_CONTEXT=default ./gw up
 ## 限制与排障
 
 - **首次构建需要联网**：拉取 Docker Hub 基础镜像、Alpine 包和 GitHub 上固定版本的 MetaCubeXD；
-- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（放行或改走非 TUN 出口）；
+- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（关闭宿主 TUN，或使用 `host/flclash-override.js` 在支持的客户端里让节点连接直连）；
 - **远程 Docker 主机**：`127.0.0.1:19090` 是 Docker 主机的回环地址，需要 SSH 端口转发才能从本机浏览器访问；
 - **端口冲突**：宿主 17890 / 19090 被占用时修改 `compose.yml` 的端口映射与 `GW_UI_PORT`（同时 `init.py` 自动登录会用新 `GW_UI_PORT`）；
 - **Windows**：PowerShell 用 `.\gw.ps1`，CMD 用 `gw.cmd`，或直接调用 `docker compose` / `docker exec`；`.env` 建议 UTF-8 无 BOM；需要 Docker Desktop 的 Linux 容器模式；
