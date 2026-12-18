@@ -54,7 +54,14 @@ flowchart LR
 
 ## 快速开始
 
-要求：Docker + Docker Compose v2；首次构建需要访问 Docker Hub、Alpine 软件源和 GitHub Releases。
+### 前置准备
+
+1. **Docker 与 Docker Compose v2**：Docker Desktop、OrbStack、Colima 或 Linux Docker Engine 均可；
+2. **登录 Docker 账号**：在 Docker Desktop 中 Sign in，或命令行执行 `docker login`，确保能拉取镜像并满足 Docker Sandboxes 的认证要求；
+3. **安装 Docker Sandboxes（`sbx`）**：按 Docker 官方文档安装 `sbx` CLI，并用 `sbx --version` / `sbx ls` 确认可用；`./gw up` 会自动写入 `sbx proxy.sandbox`，未安装 `sbx` 时网关仍可启动（也可设置 `GW_SBX_SKIP=1` 跳过自动配置）；
+4. **网络条件**：首次构建需要访问 Docker Hub、Alpine 软件源和 GitHub Releases。
+
+> 这套方案把代理网关放在独立容器里，不修改、也不依赖宿主机的 mihomo / FlClash 配置：停掉或删除 `dev-netgw` 不会污染宿主机环境；换机器或切换到新环境时，只需准备 Docker + `sbx` + 仓库与 `.env`，重新执行 `./gw up` 即可复现同一套网关，便于隔离宿主机环境和便携切换环境。
 
 ```bash
 cp .env.example .env
@@ -82,6 +89,12 @@ GW_SECRET=<随机串>
 - 地址：<http://127.0.0.1:${GW_UI_PORT:-19090}/ui/>（`./gw up` 会打印实际选择；无冲突时默认 19090）
 - 自动登录到当前容器，无需手填 Secret；
 - 如需查看 Secret：`./gw url` 或查看本地 `.env`（不要提交到 git）。
+
+### 使用建议：浏览器隔离
+
+- 建议使用**指纹浏览器**（或为每个环境单独创建独立的浏览器 profile）访问控制台、登录页面和多账号环境：每个环境隔离 Cookie、缓存、`localStorage` 与浏览器指纹；
+- MetaCubeXD 会自动把当前容器 endpoint 写入当前浏览器 profile 的 `localStorage.endpointList`，独立 profile 可以避免与宿主其他 mihomo 面板或不同网关环境互相覆盖、串登录；
+- 指纹浏览器不是网关运行的硬性依赖；浏览器访问 `127.0.0.1:<GW_UI_PORT>/ui/` 仍只与本机容器通信，不会改变代理链路。
 
 如果 Docker context 不是当前默认：
 
