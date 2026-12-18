@@ -17,6 +17,7 @@ services:
       GW_CTL_PORT: "9091"
       GW_EDGE_PORT: "9090"
       GW_GUARD_PORT: "9092"
+      GW_PROXY_PORT: "${GW_PROXY_PORT:-17890}"
       GW_UI_PORT: "${GW_UI_PORT:-19090}"
       GW_MODE: "${GW_MODE:-global}"
       GW_GLOBAL_GROUP: "${GW_GLOBAL_GROUP:-}"

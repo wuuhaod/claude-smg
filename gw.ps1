@@ -135,10 +135,10 @@ function Resolve-Ports {
     ) -Encoding ascii
 }
 
-# 把 sbx 全局沙箱出站代理指向本网关；GW_SBX_SKIP=1 可跳过。
+# 把 sbx 全局沙箱出站代理指向本网关；GW_SBX_SKIP=1（环境变量或 .env）可跳过。
 # 新沙箱立即生效；已存在沙箱需要重启 sbx daemon。
 function Configure-Sbx {
-    if ($env:GW_SBX_SKIP -eq '1') { return }
+    if ((Get-EnvValue 'GW_SBX_SKIP') -eq '1') { return }
     if (-not (Get-Command sbx -ErrorAction SilentlyContinue)) { return }
     $want = "http://127.0.0.1:$($script:ProxyPort)"
     $cur = (& sbx settings get proxy.sandbox 2>$null | Out-String).Trim()

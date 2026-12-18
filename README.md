@@ -184,11 +184,12 @@ DOCKER_CONTEXT=default ./gw up
 | `GW_DEFAULT_NODE` | 空 | 启动时在 selector 组中默认选中的节点名 |
 | `GW_MIXED_PORT` | `7890` | 容器内 mixed 代理端口 |
 | `GW_CTL_PORT` | `9091` | 容器内 mihomo controller 端口（仅监听 127.0.0.1） |
-| `GW_EDGE_PORT` | `9090` | 容器内 nginx 对外端口（映射宿主 19090） |
+| `GW_EDGE_PORT` | `9090` | 容器内 nginx 对外端口（映射宿主 `GW_UI_PORT`，默认 19090） |
 | `GW_GUARD_PORT` | `9092` | 容器内 guard 端口（仅监听 127.0.0.1） |
 | `GW_PROXY_PORT` | 自动 | 宿主侧代理端口（默认尝试 `17890`，被占用时自动递增）；显式设置且被占用时报错 |
 | `GW_UI_PORT` | 自动 | 宿主侧 UI/API 端口（默认尝试 `19090`）；调用 `gw up` 时写入容器用于自动登录 endpoint；显式设置且被占用时报错 |
-| `GW_SBX_SKIP` | 空 | 设为 `1` 时 `gw up` 不自动修改 `sbx settings proxy.sandbox` |
+| `NETGW_LOCAL_DIR` | `./local-config` | 本地 YAML 配置目录，只读挂载到容器 `/run/netgw/local` |
+| `GW_SBX_SKIP` | 空 | 设为 `1` 时 `gw up` 不自动修改 `sbx settings proxy.sandbox`（环境变量或 `.env` 均可） |
 
 ## 配置生成规则
 
@@ -290,7 +291,9 @@ Windows：
 - **不会**删除 `.env`、`local-config/`（除非 `--purge`），也不会修改宿主代理客户端里的覆写脚本；请在宿主代理客户端中手动停用或删除 `mihomo-override.js` 对应的脚本/扩展（具体入口因客户端而异）。
 - 清理后如需回退到本机代理客户端（如 FlClash）：`sbx settings set proxy.sandbox http://127.0.0.1:7890 && sbx daemon restart`。
 
-## 目录结构
+ ## 目录结构
+
+脚本按职责分为三层：根目录只保留三端用户入口（`gw*` / `uninstall*`），`netgw-build/` 是容器镜像内运行时，`kit/` 与 `host/` 是可选配套资产；容器内逻辑不散落到宿主脚本中。
 
 ```text
 .
@@ -324,7 +327,7 @@ Windows：
 
 - `.env`、`credentials.md` 已被 `.gitignore` 忽略，**不要提交订阅地址、节点凭据或 `GW_SECRET`**；
 - 网页 `config.js` 每次加载都会把本容器 endpoint 写入浏览器 `localStorage.endpointList`，手动添加的其他后端刷新后会被覆盖；
-- 代理端口（17890）和 UI/API 端口（19090）只绑定宿主 `127.0.0.1`；容器不接入其他 compose 网络；
+- 宿主代理/UI 端口只绑定 `127.0.0.1`（默认 17890 / 19090，由 `gw` 自动选择或显式配置）；容器不接入其他 compose 网络；
 - `DIRECT` 拦截发生在 API guard 层，不依赖前端隐藏；但 `./gw raw` 和容器内 root 访问内部端口 `9091` 属于受信任运维通道；
 - 容器内未启用 TUN；如果只是容器内少数命令需要代理，可设置 `HTTP_PROXY=http://127.0.0.1:7890` 或使用 `curl -x`。
 
@@ -333,7 +336,7 @@ Windows：
 - **首次构建需要联网**：拉取 Docker Hub 基础镜像、Alpine 包和 GitHub 上固定版本的 MetaCubeXD；
 - **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量。推荐在支持 JavaScript 覆写的宿主客户端中，把 `host/mihomo-override.js` 配置为覆写脚本并启用，让代理节点的连接走直连（FlClash、Clash Verge Rev、Clash Party、Clash Nyanpasu 等各有自己的入口和格式，不能一概而论，详见「宿主 TUN 共存（可选覆写脚本）」中的分客户端说明）。只支持 YAML 覆写或不支持 JS 覆写的客户端不能直接使用本脚本，需要改写为对应格式，或关闭宿主 TUN / 改用不受 TUN 管辖的出口；
 - **远程 Docker 主机**：`127.0.0.1:19090` 是 Docker 主机的回环地址，需要 SSH 端口转发才能从本机浏览器访问；
-- **端口冲突**：宿主 17890 / 19090 被占用时修改 `compose.yml` 的端口映射与 `GW_UI_PORT`（同时 `init.py` 自动登录会用新 `GW_UI_PORT`）；
+- **端口冲突**：`GW_PROXY_PORT` / `GW_UI_PORT` 默认从 17890 / 19090 起自动寻找空闲端口并记录到 `.gw-ports`；显式配置且被占用时会报错，改 `.env` 中对应值或删除显式配置即可（`init.py` 会自动登录到实际 `GW_UI_PORT`）；
 - **Windows**：PowerShell 用 `.\gw.ps1`，CMD 用 `gw.cmd`，或直接调用 `docker compose` / `docker exec`；`.env` 建议 UTF-8 无 BOM；需要 Docker Desktop 的 Linux 容器模式；
 - **网页模式切换**：`rule` ↔ `global` 可通过网页或 `./gw mode` 切换；`direct` 在 guard 与 CLI 层均被拒绝；
 - **订阅规则**：如需自定义分流，需要修改 `init.py` 的规则生成逻辑，当前默认只保留 `MATCH,<selector>`。

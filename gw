@@ -154,10 +154,11 @@ resolve_ports() {
   state_write
 }
 
-# 把 sbx 的全局沙箱出站代理指向当前网关；GW_SBX_SKIP=1 可跳过。
+# 把 sbx 的全局沙箱出站代理指向当前网关；GW_SBX_SKIP=1（环境变量或 .env）可跳过。
 # 新沙箱立即生效；已存在沙箱需重启 sbx daemon。
 configure_sbx() {
-  if [ "${GW_SBX_SKIP:-0}" = "1" ]; then
+  skip=$(env_or_file GW_SBX_SKIP)
+  if [ "$skip" = "1" ]; then
     return 0
   fi
   if ! command -v sbx >/dev/null 2>&1; then
