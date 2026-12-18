@@ -199,9 +199,9 @@ DOCKER_CONTEXT=default ./gw up
 
 ## 宿主 TUN 共存（可选覆写脚本）
 
-宿主代理客户端开启 TUN 时，可能需要让“容器网关到代理节点”的连接在宿主侧直连，否则会被宿主 TUN 二次代理并可能出现 TLS/REALITY 握手失败。可使用 `host/flclash-override.js`（FlClash / Clash Verge Rev / Clash Party 的 JS 覆写脚本语法）：
+宿主代理客户端开启 TUN 时，可能需要让“容器网关到代理节点”的连接在宿主侧直连，否则会被宿主 TUN 二次代理并可能出现 TLS/REALITY 握手失败。可使用 `host/mihomo-override.js`（适用于 FlClash / Clash Verge Rev / Clash Party 等 mihomo 内核客户端的 JS 覆写脚本语法）：
 
-- FlClash：工具 → 进阶配置 → 脚本 → 新建脚本，粘贴 `host/flclash-override.js`；再到当前配置卡片的「扩展」里启用；
+- FlClash：工具 → 进阶配置 → 脚本 → 新建脚本，粘贴 `host/mihomo-override.js`；再到当前配置卡片的「扩展」里启用；
 - Clash Verge Rev：订阅页底部「全局扩展脚本」→ 编辑文件，粘贴脚本；或右键单个订阅选择「扩展脚本」；
 - Clash Party：左侧「覆写」→ 新建 JS 覆写，全局或按订阅启用。
 
@@ -215,6 +215,35 @@ curl -sS --max-time 20 -x http://127.0.0.1:17890 https://api.ipify.org
 
 返回出口 IP 即正常；容器日志不应再出现 `REALITY authentication failed`。若仍失败，只能关闭宿主 TUN 或改用不受 TUN 管辖的出口。
 
+## 卸载
+
+仓库/部署目录提供一键清理脚本：
+
+```bash
+./uninstall --dry-run     # 只打印将执行的动作
+./uninstall               # 确认后清理容器、镜像、.gw-ports、sbx proxy.sandbox
+./uninstall --yes         # 非交互执行
+./uninstall --purge --yes # 额外删除 .env 和 local-config/
+./uninstall --sbx-proxy http://127.0.0.1:7890 --yes  # 不取消原代理，改为恢复指定值
+```
+
+Windows：
+
+```powershell
+.\uninstall.ps1 --dry-run
+.\uninstall.ps1
+.\uninstall.cmd --purge --yes
+```
+
+默认清理范围：
+
+- 停止并删除 `dev-netgw` 容器、compose 项目网络；
+- 删除镜像 `dev-netgw:local`（保留用 `--keep-image`）；
+- 删除 `.gw-ports`；
+- 若 `sbx settings get proxy.sandbox` 等于 `http://127.0.0.1:<网关端口>`，取消该设置（或使用 `--sbx-proxy` 恢复指定代理），并提示对已有沙箱执行 `sbx daemon restart`；
+- **不会**删除 `.env`、`local-config/`（除非 `--purge`），也不会修改宿主代理客户端里的覆写脚本；FlClash / Clash Verge Rev / Clash Party 中需手动停用或删除 `mihomo-override.js` 对应的脚本/扩展。
+- 清理后如需回退到本机 FlClash 代理：`sbx settings set proxy.sandbox http://127.0.0.1:7890 && sbx daemon restart`。
+
 ## 目录结构
 
 ```text
@@ -226,8 +255,11 @@ curl -sS --max-time 20 -x http://127.0.0.1:17890 https://api.ipify.org
 ├── gw                    # Linux/macOS POSIX CLI 包装（Compose / docker exec）
 ├── gw.ps1                # Windows PowerShell 等价包装脚本
 ├── gw.cmd                # Windows CMD 包装（调用 gw.ps1，绕过执行策略）
+├── uninstall             # Linux/macOS 清理脚本
+├── uninstall.ps1         # Windows PowerShell 清理脚本
+├── uninstall.cmd         # Windows CMD 包装（调用 uninstall.ps1）
 ├── host/
-│   └── flclash-override.js # 宿主客户端 JS 覆写脚本：节点 server 走 DIRECT，避免宿主 TUN 二次代理
+│   └── mihomo-override.js # 宿主 mihomo 客户端 JS 覆写脚本：节点 server 走 DIRECT，避免宿主 TUN 二次代理
 ├── README.md
 ├── AGENTS.md             # AI/协作者项目规则
 ├── CLAUDE.md             # Claude Code 速查入口
@@ -251,7 +283,7 @@ curl -sS --max-time 20 -x http://127.0.0.1:17890 https://api.ipify.org
 ## 限制与排障
 
 - **首次构建需要联网**：拉取 Docker Hub 基础镜像、Alpine 包和 GitHub 上固定版本的 MetaCubeXD；
-- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（关闭宿主 TUN，或使用 `host/flclash-override.js` 在支持的客户端里让节点连接直连）；
+- **宿主代理/VPN 的 TUN 模式可能干扰容器出站**：若容器内 mihomo 连接代理节点出现 TLS/REALITY 握手失败，检查宿主 TUN 是否劫持了容器/虚拟机流量（关闭宿主 TUN，或使用 `host/mihomo-override.js` 在支持的客户端里让节点连接直连）；
 - **远程 Docker 主机**：`127.0.0.1:19090` 是 Docker 主机的回环地址，需要 SSH 端口转发才能从本机浏览器访问；
 - **端口冲突**：宿主 17890 / 19090 被占用时修改 `compose.yml` 的端口映射与 `GW_UI_PORT`（同时 `init.py` 自动登录会用新 `GW_UI_PORT`）；
 - **Windows**：PowerShell 用 `.\gw.ps1`，CMD 用 `gw.cmd`，或直接调用 `docker compose` / `docker exec`；`.env` 建议 UTF-8 无 BOM；需要 Docker Desktop 的 Linux 容器模式；

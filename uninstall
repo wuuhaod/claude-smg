@@ -1,0 +1,173 @@
+#!/bin/sh
+# One-click uninstaller for the sbx-netgw gateway (POSIX: macOS / Linux).
+set -eu
+
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+STATE_FILE="$DIR/.gw-ports"
+ENV_FILE="$DIR/.env"
+COMPOSE_FILE="$DIR/compose.yml"
+
+ASSUME_YES=0
+PURGE=0
+KEEP_IMAGE=0
+DRY_RUN=0
+SBX_PROXY=""
+
+usage() {
+  cat <<'EOF'
+sbx-netgw uninstall
+
+Usage:
+  ./uninstall [options]
+
+Options:
+  -y, --yes            skip confirmation
+      --purge          also remove .env and local-config/ (sensitive config)
+      --keep-image     keep Docker image dev-netgw:local
+      --sbx-proxy URL  restore sbx proxy.sandbox to URL instead of unsetting it
+      --dry-run        print actions without changing anything
+  -h, --help           show this help
+
+Default actions:
+  - stop/remove dev-netgw container and its compose project/network
+  - remove Docker image dev-netgw:local (unless --keep-image)
+  - remove .gw-ports
+  - unset sbx proxy.sandbox if it points to this gateway's host port
+  - .env and local-config/ are kept unless --purge is passed
+
+It does not edit host proxy clients (FlClash / Clash Verge Rev / Clash Party).
+Disable/remove the override script `mihomo-override.js` there manually.
+EOF
+}
+
+die() {
+  printf 'uninstall: %s\n' "$*" >&2
+  exit 1
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -y|--yes) ASSUME_YES=1 ;;
+    --purge) PURGE=1 ;;
+    --keep-image) KEEP_IMAGE=1 ;;
+    --dry-run) DRY_RUN=1 ;;
+    --sbx-proxy)
+      shift
+      [ "$#" -gt 0 ] || die "--sbx-proxy requires a value"
+      SBX_PROXY="$1"
+      ;;
+    --sbx-proxy=*)
+      SBX_PROXY="${1#--sbx-proxy=}"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (try --help)"
+      ;;
+  esac
+  shift
+done
+
+dk() {
+  if [ -n "${DOCKER_CONTEXT:-}" ]; then
+    docker -c "$DOCKER_CONTEXT" "$@"
+  else
+    docker "$@"
+  fi
+}
+
+# Resolve the gateway's published proxy port before removing the container.
+PROXY_PORT=""
+if [ -f "$STATE_FILE" ]; then
+  PROXY_PORT=$(grep -E '^GW_PROXY_PORT=' "$STATE_FILE" | tail -n 1 | cut -d= -f2- | tr -d '\r' || true)
+fi
+if [ -z "$PROXY_PORT" ] && command -v docker >/dev/null 2>&1; then
+  PROXY_PORT=$(dk port dev-netgw 7890/tcp 2>/dev/null | head -n 1 | sed -E 's/.*:([0-9]+)$/\1/' | tr -d '\r' || true)
+fi
+[ -n "$PROXY_PORT" ] || PROXY_PORT="17890"
+
+if [ "$DRY_RUN" = 1 ]; then
+  printf '[dry-run] would remove compose stack/container dev-netgw and its network\n'
+  if [ "$KEEP_IMAGE" = 0 ]; then
+    printf '[dry-run] would remove image dev-netgw:local\n'
+  fi
+  printf '[dry-run] would remove %s\n' "$STATE_FILE"
+  if [ "$PURGE" = 1 ]; then
+    printf '[dry-run] would remove %s and %s/local-config\n' "$ENV_FILE" "$DIR"
+  fi
+  if [ -n "$SBX_PROXY" ]; then
+    printf '[dry-run] would set sbx proxy.sandbox to %s\n' "$SBX_PROXY"
+  else
+    printf '[dry-run] would unset sbx proxy.sandbox if it equals http://127.0.0.1:%s\n' "$PROXY_PORT"
+  fi
+  exit 0
+fi
+
+if [ "$ASSUME_YES" = 0 ]; then
+  if [ ! -t 0 ]; then
+    die "confirmation required; pass --yes"
+  fi
+  printf 'Remove dev-netgw container/image and restore sbx proxy setting'
+  if [ "$PURGE" = 1 ]; then
+    printf ' (plus .env and local-config/)'
+  fi
+  printf '? [y/N] '
+  read -r answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf 'Aborted.\n'; exit 0 ;;
+  esac
+fi
+
+if command -v docker >/dev/null 2>&1; then
+  # Prefer compose down so the project network is removed too.
+  if [ -f "$COMPOSE_FILE" ]; then
+    if [ -f "$ENV_FILE" ]; then
+      dk compose --env-file "$ENV_FILE" -f "$COMPOSE_FILE" down --remove-orphans >/dev/null 2>&1 || true
+    else
+      SUB_URL=dummy GW_SECRET=dummy dk compose -f "$COMPOSE_FILE" down --remove-orphans >/dev/null 2>&1 || true
+    fi
+  fi
+  # Fallback in case the container was created outside this compose project.
+  dk rm -f dev-netgw >/dev/null 2>&1 || true
+  if [ "$KEEP_IMAGE" = 0 ]; then
+    dk image rm dev-netgw:local >/dev/null 2>&1 || true
+  fi
+else
+  printf 'uninstall: docker not found; skipping container/image cleanup\n' >&2
+fi
+
+if command -v sbx >/dev/null 2>&1; then
+  cur=$(sbx settings get proxy.sandbox 2>/dev/null || true)
+  if [ -n "$SBX_PROXY" ]; then
+    if sbx settings set proxy.sandbox "$SBX_PROXY" >/dev/null 2>&1; then
+      printf 'sbx: proxy.sandbox -> %s\n' "$SBX_PROXY"
+      printf 'sbx: run "sbx daemon restart" for existing sandboxes\n'
+    else
+      printf 'uninstall: warning: failed to set sbx proxy.sandbox; run manually: sbx settings set proxy.sandbox %s\n' "$SBX_PROXY" >&2
+    fi
+  elif [ -n "$cur" ] && [ "$cur" = "http://127.0.0.1:${PROXY_PORT}" ]; then
+    if sbx settings unset proxy.sandbox >/dev/null 2>&1; then
+      printf 'sbx: proxy.sandbox unset (was %s)\n' "$cur"
+      printf 'sbx: run "sbx daemon restart" for existing sandboxes\n'
+    else
+      printf 'uninstall: warning: failed to unset sbx proxy.sandbox; run manually: sbx settings unset proxy.sandbox\n' >&2
+    fi
+  else
+    printf 'sbx: proxy.sandbox left unchanged (%s)\n' "${cur:-unset}"
+  fi
+fi
+
+rm -f "$STATE_FILE"
+if [ "$PURGE" = 1 ]; then
+  rm -f "$ENV_FILE"
+  rm -rf "$DIR/local-config"
+fi
+
+printf '\nUninstalled dev-netgw.\n'
+printf 'Manual step: in FlClash / Clash Verge Rev / Clash Party, disable or remove the override script (host/mihomo-override.js).\n'
+if [ "$PURGE" = 0 ]; then
+  printf 'Kept .env and local-config/; remove them manually or rerun with --purge.\n'
+fi
