@@ -295,6 +295,14 @@ Windows：
 
 脚本按职责分为三层：根目录只保留三端用户入口（`gw*` / `uninstall*`），`netgw-build/` 是容器镜像内运行时，`kit/` 与 `host/` 是可选配套资产；容器内逻辑不散落到宿主脚本中。
 
+| 平台 | 管理入口 | 卸载入口 | 说明 |
+|---|---|---|---|
+| macOS / Linux | `./gw` | `./uninstall` | POSIX `sh`，无额外宿主依赖 |
+| Windows PowerShell | `.\gw.ps1` | `.\uninstall.ps1` | 与 POSIX 命令集合保持一致 |
+| Windows CMD | `gw.cmd` | `uninstall.cmd` | 薄包装，转发到对应 PowerShell 脚本并传递退出码 |
+
+`uninstall*` 保持独立实现，不依赖 `gw` 或 `.env` 存在，便于在容器/配置异常时直接清理；`gw` 与 `gw.ps1` 修改时需同步维护。
+
 ```text
 .
 ├── compose.yml           # dev-netgw 服务定义（环境变量替换，禁止内置凭据）

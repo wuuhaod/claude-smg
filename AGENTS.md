@@ -43,7 +43,8 @@
 | `compose.yml` | 服务 `netgw` / 容器 `dev-netgw` / 镜像 `dev-netgw:local`；端口 loopback 映射；环境变量注入 |
 | `gw` | Linux/macOS 宿主 POSIX CLI 包装：读取 `.env`，支持 `DOCKER_CONTEXT` 覆盖，调用 `docker compose` / `docker exec` |
 | `gw.ps1` | Windows PowerShell 等价包装，命令集合与 `gw` 一致；修改 `gw` 行为时需同步维护两者 |
-| `gw.cmd` | Windows CMD 包装，调用 `gw.ps1`（`-ExecutionPolicy Bypass`）；三端脚本行为必须保持一致 |
+| `gw.cmd` | Windows CMD 包装，调用 `gw.ps1`（`-ExecutionPolicy Bypass`）并传递退出码；三端脚本行为必须保持一致 |
+| `uninstall` / `uninstall.ps1` / `uninstall.cmd` | 三端独立卸载入口：清理 compose/容器/镜像/.gw-ports，并恢复或取消 sbx `proxy.sandbox`；不依赖 `gw` 或 `.env` 存在；PowerShell 与 POSIX 均支持 `DOCKER_CONTEXT` |
 | `netgw-build/Dockerfile` | 固定基础镜像；安装 nginx/curl/jq/python3/py3-yaml；下载固定版本 MetaCubeXD；拷入脚本 |
 | `netgw-build/init.py` | 拉订阅 YAML；强制重写端口/模式/规则/UI/controller；生成 nginx 配置和 `ui/config.js`；写 `selector_group` |
 | `netgw-build/defaults.py` | 等待 API 后把 `GLOBAL` 设为 selector 组；可选 `GW_DEFAULT_NODE` |

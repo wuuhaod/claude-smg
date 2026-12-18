@@ -83,6 +83,10 @@ while ($i -lt $args.Count) {
 $DockerAvailable = $null -ne (Get-Command docker -ErrorAction SilentlyContinue)
 $SbxAvailable = $null -ne (Get-Command sbx -ErrorAction SilentlyContinue)
 
+# 与 gw.ps1 / POSIX uninstall 一致：DOCKER_CONTEXT 存在时所有 docker 命令携带 -c。
+$DockerBase = @()
+if ($env:DOCKER_CONTEXT) { $DockerBase += @('-c', $env:DOCKER_CONTEXT) }
+
 # 解析网关代理端口：.gw-ports > docker port > 默认 17890。
 $ProxyPort = ''
 if (Test-Path -LiteralPath $StateFile) {
@@ -90,7 +94,7 @@ if (Test-Path -LiteralPath $StateFile) {
     if ($line -match '^GW_PROXY_PORT=(\d+)') { $ProxyPort = $Matches[1] }
 }
 if (-not $ProxyPort -and $DockerAvailable) {
-    $portLine = (& docker port dev-netgw 7890/tcp 2>$null | Select-Object -First 1)
+    $portLine = (& docker @DockerBase port dev-netgw 7890/tcp 2>$null | Select-Object -First 1)
     if ($portLine -and $portLine -match ':(\d+)\s*$') { $ProxyPort = $Matches[1] }
 }
 if (-not $ProxyPort) { $ProxyPort = '17890' }
@@ -120,16 +124,16 @@ if (-not $Yes) {
 if ($DockerAvailable) {
     if (Test-Path -LiteralPath $ComposeFile) {
         if (Test-Path -LiteralPath $EnvFile) {
-            & docker compose --env-file $EnvFile -f $ComposeFile down --remove-orphans 2>$null | Out-Null
+            & docker @DockerBase compose --env-file $EnvFile -f $ComposeFile down --remove-orphans 2>$null | Out-Null
         } else {
             $env:SUB_URL = 'dummy'
             $env:GW_SECRET = 'dummy'
-            & docker compose -f $ComposeFile down --remove-orphans 2>$null | Out-Null
+            & docker @DockerBase compose -f $ComposeFile down --remove-orphans 2>$null | Out-Null
         }
     }
-    & docker rm -f dev-netgw 2>$null | Out-Null
+    & docker @DockerBase rm -f dev-netgw 2>$null | Out-Null
     if (-not $KeepImage) {
-        & docker image rm dev-netgw:local 2>$null | Out-Null
+        & docker @DockerBase image rm dev-netgw:local 2>$null | Out-Null
     }
 } else {
     Write-Warning 'docker not found; skipping container/image cleanup'
