@@ -8,6 +8,8 @@ services:
     ports:
       - "127.0.0.1:17890:7890"
       - "127.0.0.1:19090:9090"
+    volumes:
+      - "${NETGW_LOCAL_DIR:-./local-config}:/run/netgw/local:ro"
     environment:
       SUB_URL: ${SUB_URL:?set SUB_URL in .env}
       GW_SECRET: ${GW_SECRET:?set GW_SECRET in .env}

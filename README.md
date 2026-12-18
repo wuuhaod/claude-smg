@@ -19,6 +19,7 @@
 - 运行模式默认 `global`，可切换 `rule`，`direct` 不可选；
 - nginx + guard 双层边界：任何组（含 `GLOBAL`）选择 `DIRECT` 返回 403，设置 `mode: direct` 返回 403，其余节点/组/模式切换正常放行；
 - 网页控制台自动登录（`localStorage` 仅写入本容器 endpoint），刷新不会被其他后端覆盖；
+- 订阅输入支持远程 URL，也支持仅本地 YAML 文件（挂载 `./local-config/`，`SUB_URL=file:///run/netgw/local/subscription.yaml`）；
 - 容器宿主端口只绑定 `127.0.0.1`，不加入其他 compose 网络；
 - 兼容 Docker Desktop（含 Windows）、Colima、OrbStack、Linux Docker Engine（需 Compose v2）；
 - 提供 POSIX `gw` 与 Windows PowerShell `gw.ps1` 两个宿主包装脚本，容器内逻辑一致。
@@ -62,6 +63,17 @@ cp .env.example .env
 ./gw up
 ./gw status
 ```
+
+### 只用本地配置文件（没有远程订阅 URL）
+
+把 Clash/mihomo YAML 放到仓库外的 `local-config/subscription.yaml`（目录已在 compose 中只读挂载到容器 `/run/netgw/local`），然后 `.env` 写：
+
+```env
+SUB_URL=file:///run/netgw/local/subscription.yaml
+GW_SECRET=<随机串>
+```
+
+或者目录放到别处，在 `.env` 里指定 `NETGW_LOCAL_DIR=/abs/path/to/dir`。之后 `./gw up` 或 `./gw update` 会从本地文件读取并生成容器内配置（仍会强制执行 `tun.disable`、规则 `MATCH,<selector>`、禁止 `DIRECT` 等约束）。本地 YAML 同样已被 `.gitignore` 排除（`local-config/*` 除 `.gitkeep` 外不入库）。
 
 启动后访问网页控制台：
 
@@ -147,7 +159,7 @@ DOCKER_CONTEXT=default ./gw up
 
 | 变量 | 默认值 | 说明 |
 |---|---|---|
-| `SUB_URL` | 必填 | Clash/mihomo 订阅 YAML 地址 |
+| `SUB_URL` | 必填 | Clash/mihomo 订阅 YAML 地址；支持 `https://...` 或 `file:///run/netgw/local/subscription.yaml` |
 | `GW_SECRET` | 必填 | REST API / 网页面板 Secret |
 | `GW_MODE` | `global` | 运行模式：`global` 或 `rule`，`direct` 会被忽略并回退 |
 | `GW_GLOBAL_GROUP` | 自动 | 优先使用的 selector 组名；订阅里不存在时忽略 |
@@ -184,6 +196,7 @@ DOCKER_CONTEXT=default ./gw up
 .
 ├── compose.yml           # dev-netgw 服务定义（环境变量替换，禁止内置凭据）
 ├── .env.example          # 环境变量示例
+├── local-config/         # 本地 YAML 配置目录（只读挂载到容器 /run/netgw/local，*.yaml 不入库）
 ├── .gitignore            # 忽略 .env / credentials.md 等敏感文件
 ├── gw                    # Linux/macOS POSIX CLI 包装（Compose / docker exec）
 ├── gw.ps1                # Windows PowerShell 等价包装脚本

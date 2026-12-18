@@ -10,6 +10,8 @@
 
 ```bash
 cp .env.example .env        # 本地填写 SUB_URL / GW_SECRET
+# 本地无远程 URL 时：SUB_URL=file:///run/netgw/local/subscription.yaml
+# 并把 YAML 放进 local-config/（已只读挂载、git 忽略）
 ./gw up                     # 构建 + 启动
 ./gw status
 ./gw nodes / ./gw node <名字|序号>

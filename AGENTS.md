@@ -30,7 +30,7 @@
    - nginx 必须把 `/proxies*`、`/configs` 转给 guard，不能绕过 guard 直连 controller。
    - `./gw raw` 故意直达 `127.0.0.1:9091`，属于受信任运维逃逸口，不要把它当普通命令暴露给外部。
 4. **selector 组不得硬编码**：订阅组名不一定叫 `节点选择`。`init.py` 的 `pick_selector()` 顺序为：`GW_GLOBAL_GROUP`（若存在）→ `节点选择` → `PROXY` → `Proxy` → `代理` → 第一个 `select` 组 → 第一个组 → 只有 `proxies` 时自动创建 `节点选择` 组。检测结果写入容器 `/root/.config/mihomo/selector_group`，`defaults.py` 和 `netgw` CLI 都从该文件/环境变量动态解析，必须排除 `GLOBAL`。
-5. **凭据不入库**：`compose.yml` 只能用环境变量占位 `${SUB_URL}` / `${GW_SECRET}`；`.env`、`credentials.md` 必须在 `.gitignore` 中；README/AGENTS/CLAUDE/代码/测试中不得出现真实订阅 URL、节点信息或 secret。不得把 `.env` 加入版本控制。
+5. **凭据不入库**：`compose.yml` 只能用环境变量占位 `${SUB_URL}` / `${GW_SECRET}`；`.env`、`credentials.md`、`local-config/*`（除 `.gitkeep`）必须在 `.gitignore` 中；README/AGENTS/CLAUDE/代码/测试中不得出现真实订阅 URL、节点信息或 secret。不得把 `.env` 加入版本控制。本地配置目录 `local-config/` 只读挂载到容器 `/run/netgw/local`，支持 `SUB_URL=file:///run/netgw/local/subscription.yaml`，仍必须走 `init.py` 生成配置（强制规则/模式/端口），不要绕过。
 6. **UI 只绑定本容器**：`init.py` 每次生成 `ui/config.js` 时写入 `localStorage.endpointList`（仅当前容器 endpoint）并选中 `netgw`，用于自动登录和锁定后端；不要改成多 endpoint 管理界面。该面板只是运行态控制台，不是配置文件/订阅管理器。
 7. **默认模式与 GLOBAL**：`compose.yml` 默认 `GW_MODE=global`；`defaults.py` 在启动/重载后把 `GLOBAL` 设为 selector 组且只设置一次（不要恢复周期性看门狗，之前已确认会覆盖用户在 GLOBAL 的合法选择）。
 8. **版本固定**：`Dockerfile` 固定 mihomo `v1.19.35` 和 MetaCubeXD `v1.280.2`；升级需同步验证并更新 README/验证说明。
