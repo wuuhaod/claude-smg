@@ -1,0 +1,15 @@
+# syntax=docker/sandbox-kit:3
+schemaVersion: "3"
+kind: mixin
+
+build: |
+  FROM scratch
+  COPY net-isolate.sh /usr/local/bin/sbx-net-isolate.sh
+
+capabilities:
+  - type: com.docker.sandbox/lifecycle@1
+    config:
+      startup:
+        - command: /usr/local/bin/sbx-net-isolate.sh
+          description: Block sandbox DNS, UDP, and IPv6 egress
+          user: "0"

@@ -215,6 +215,32 @@ curl -sS --max-time 20 -x http://127.0.0.1:17890 https://api.ipify.org
 
 返回出口 IP 即正常；容器日志不应再出现 `REALITY authentication failed`。若仍失败，只能关闭宿主 TUN 或改用不受 TUN 管辖的出口。
 
+## 沙箱 DNS/UDP/IPv6 隔离（可选 v3 kit）
+
+`kit/net-isolate/` 以 v3 mixin 形式提供，用于让 sbx 沙箱的本地 DNS、UDP、IPv6 不能绕过容器网关：
+
+- `net-isolate.yaml`：声明 `com.docker.sandbox/lifecycle@1` startup hook，以 root 执行；
+- `net-isolate.sh`：动态解析 `gateway.docker.internal` 的 IPv4 写入 `/etc/hosts`，然后用 `iptables` 拒绝非 loopback UDP 与 TCP 53，并用 `ip6tables` 将 OUTPUT 设为 DROP（仅允许 loopback）。
+
+校验和创建/添加：
+
+```bash
+sbx kit validate ./kit/net-isolate
+sbx create --name my-sandbox --kit ./kit/net-isolate shell
+# 已有支持重建的沙箱：
+sbx kit add my-sandbox ./kit/net-isolate
+# 旧版本创建的沙箱若提示 not recreate-aware，需要重建，不能直接 kit add：
+# sbx rm <sandbox> && sbx create --name <sandbox> --kit ./kit/net-isolate claude
+```
+
+验证要点：
+
+- 启动日志：`/var/log/sbx-kit-startup.log` 应包含 startup hook 执行成功；
+- `iptables -S OUTPUT`：存在 UDP REJECT、TCP 53 REJECT；
+- `ip6tables -S OUTPUT`：`-P OUTPUT DROP`，仅允许 loopback；
+- `getent hosts api.anthropic.com`：配置后应解析失败（正常 HTTPS 仍经 HTTP_PROXY 访问）；
+- 容器重启后规则应自动恢复；startup hook 与 agent 并行执行，需要确保在 agent 启动前生效时，可同时使用 `sc` 启动注入脚本。
+
 ## 卸载
 
 仓库/部署目录提供一键清理脚本：
@@ -258,6 +284,8 @@ Windows：
 ├── uninstall             # Linux/macOS 清理脚本
 ├── uninstall.ps1         # Windows PowerShell 清理脚本
 ├── uninstall.cmd         # Windows CMD 包装（调用 uninstall.ps1）
+├── kit/
+│   └── net-isolate/     # v3 mixin kit：DNS/UDP/IPv6 隔离（startup hook）
 ├── host/
 │   └── mihomo-override.js # 宿主 mihomo 客户端 JS 覆写脚本：节点 server 走 DIRECT，避免宿主 TUN 二次代理
 ├── README.md
