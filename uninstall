@@ -1,5 +1,5 @@
 #!/bin/sh
-# One-click uninstaller for the sbx-netgw gateway (POSIX: macOS / Linux).
+# One-click uninstaller for sbx-mihomo-gateway (POSIX: macOS / Linux).
 set -eu
 
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
@@ -15,7 +15,7 @@ SBX_PROXY=""
 
 usage() {
   cat <<'EOF'
-sbx-netgw uninstall
+sbx-mihomo-gateway uninstall
 
 Usage:
   ./uninstall [options]

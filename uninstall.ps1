@@ -1,4 +1,4 @@
-# One-click uninstaller for the sbx-netgw gateway (Windows PowerShell).
+# One-click uninstaller for sbx-mihomo-gateway (Windows PowerShell).
 $ErrorActionPreference = 'Stop'
 
 $Dir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -14,7 +14,7 @@ $SbxProxy = ''
 
 function Usage {
     @"
-sbx-netgw uninstall
+sbx-mihomo-gateway uninstall
 
 Usage:
   .\uninstall.ps1 [options]

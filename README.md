@@ -1,4 +1,4 @@
-# sbx-netgw
+# sbx-mihomo-gateway
 
 面向 Docker Sandboxes（sbx）的本地 mihomo 网络网关容器，内置 MetaCubeXD 网页控制台与直连拦截保护。
 
